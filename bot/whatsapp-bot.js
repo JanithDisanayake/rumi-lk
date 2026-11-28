@@ -62,13 +62,16 @@ app.use('/api/slack', express.raw({ type: '*/*' }), (req, res, next) => {
 const mountSlackRoutes = require('./shared/routes/slack-interactions.routes');
 app.use('/api/slack', mountSlackRoutes(handleWebhookPost));
 
+// Kavi (portal test chat + the document index in this app's database). Mounted
+// before the global JSON parser: it parses its own bodies with a larger limit,
+// since chunk batches carry embeddings. Key-protected.
+app.use('/api/kavi', require('./shared/routes/kavi.routes'));
+
 app.use(express.json());
 
 // Mount routes (Flow encryption endpoints)
 app.use('/api/flows', flowEndpointRoutes);
 
-// Kavi portal test chat (POST /api/kavi/ask, key-protected)
-app.use('/api/kavi', require('./shared/routes/kavi.routes'));
 
 // Operator console at /console — a web view of what `rumi status`, `rumi doctor`
 // and `.env` already hold, for the people running Rumi who do not want a

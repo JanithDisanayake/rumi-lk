@@ -7,7 +7,18 @@
  * the institution's whole published library (always strict).
  * Body: { tenant, phone?, question, history?: [{role, content}], language? }
  * Reply: { decision: 'grounded'|'refused'|'normal', reason?, answer, citations }
- * Requires x-api-key = KAVI_SERVICE_KEY (refused when the key is unset).
+ * /store/* — the document index in Rumi's own database (services/kavi/kavi-store).
+ * The Kavi RAG service writes finished chunks here and searches them; only
+ * Rumi holds the database credentials.
+ *   POST /store/upsert  { rows: [{ id, collection, content, metadata, embedding, contentHash }] }
+ *   POST /store/delete  { tenant, versionId }
+ *   POST /store/search  { collection, tenant, versionIds, embedding, k }
+ *   GET  /store/stats   → { chunks }
+ *   GET  /store/page?collection=&offset=&limit=  → { rows }
+ *
+ * Everything requires x-api-key = KAVI_SERVICE_KEY (refused when the key is unset).
+ * Mounted before the app's global JSON parser: chunk batches carry embeddings,
+ * so this router parses its own bodies with a larger limit.
  */
 
 const crypto = require('crypto');
@@ -24,9 +35,38 @@ function keyOk(req) {
 }
 
 const router = express.Router();
+router.use(express.json({ limit: '10mb' }));
+router.use((req, res, next) => (keyOk(req) ? next() : res.status(401).json({ error: 'unauthorised' })));
+
+function store() {
+  return require('../services/kavi/kavi-store.service');
+}
+function fail(res, error) {
+  logToFile('⚠️ Kavi store call failed', { error: error.message });
+  const bad = /must be|needs|invalid/.test(error.message);
+  return res.status(bad ? 400 : 502).json({ error: bad ? error.message : 'store unavailable' });
+}
+
+router.post('/store/upsert', async (req, res) => {
+  const rows = Array.isArray(req.body && req.body.rows) ? req.body.rows : null;
+  if (!rows || rows.length > 500) return res.status(400).json({ error: 'rows (≤ 500) required' });
+  try { return res.json({ written: await store().upsert(rows) }); } catch (e) { return fail(res, e); }
+});
+router.post('/store/delete', async (req, res) => {
+  const { tenant, versionId } = req.body || {};
+  try { return res.json({ removed: await store().deleteVersion(tenant, versionId) }); } catch (e) { return fail(res, e); }
+});
+router.post('/store/search', async (req, res) => {
+  try { return res.json({ rows: await store().search(req.body || {}) }); } catch (e) { return fail(res, e); }
+});
+router.get('/store/stats', async (req, res) => {
+  try { return res.json({ chunks: await store().count() }); } catch (e) { return fail(res, e); }
+});
+router.get('/store/page', async (req, res) => {
+  try { return res.json({ rows: await store().page(req.query || {}) }); } catch (e) { return fail(res, e); }
+});
 
 router.post('/ask', async (req, res) => {
-  if (!keyOk(req)) return res.status(401).json({ error: 'unauthorised' });
   const { tenant, phone, question, history, language = 'en' } = req.body || {};
   if (!tenant || !question || String(question).length > 2000) {
     return res.status(400).json({ error: 'tenant and question (≤ 2000 chars) are required' });
