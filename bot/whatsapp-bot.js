@@ -67,6 +67,9 @@ app.use(express.json());
 // Mount routes (Flow encryption endpoints)
 app.use('/api/flows', flowEndpointRoutes);
 
+// Kavi portal test chat (POST /api/kavi/ask, key-protected)
+app.use('/api/kavi', require('./shared/routes/kavi.routes'));
+
 // Operator console at /console — a web view of what `rumi status`, `rumi doctor`
 // and `.env` already hold, for the people running Rumi who do not want a
 // terminal. Mounted HERE deliberately: after express.json() so its POST bodies

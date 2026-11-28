@@ -178,6 +178,16 @@ const FEATURES = [
     notes: 'Builds papers from loaded textbooks, a teacher\'s lesson plans or an uploaded chapter. '
       + 'Optional: TESTPAPER_MODEL, TESTPAPER_CURRICULUM. PDFs need Chromium (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH).',
   },
+  // Kavi: teachers linked to an organization in the Kavi portal get answers
+  // grounded in that organization's published documents, searched through the
+  // Kavi RAG service (Local RAG in service mode). Numbers not linked there get
+  // normal Rumi.
+  {
+    id: 'kavi_kb',
+    name: 'Organization knowledge base (Kavi)',
+    keys: ['KAVI_ADMIN_URL', 'KAVI_SERVICE_KEY', 'KAVI_RAG_URL'],
+    notes: 'Grounded answers from the Kavi portal\'s published documents. Optional: KB_TOP_K (default 5).',
+  },
 ];
 
 // A var counts as "set" only if it holds a real value — not a template placeholder.

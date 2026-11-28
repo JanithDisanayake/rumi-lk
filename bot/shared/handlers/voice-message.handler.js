@@ -2,6 +2,8 @@ const path = require('path');
 const fs = require('fs');
 const WhatsAppService = require('../services/whatsapp.service');
 const OpenAIService = require('../services/openai.service');
+const KbRetrieval = require('../services/kavi/kb-retrieval.service'); // Kavi: org-grounded answers
+const KaviStrings = require('../services/kavi/kavi-strings');
 const AudioService = require('../services/audio.service');
 const ContentService = require('../services/content.service');
 const FeatureRegistrationService = require('../services/feature-registration.service');
@@ -1077,13 +1079,24 @@ async function handleVoiceMessage(message, from, user = null) {
     // Get firstName from user if registered
     const firstName = user?.first_name || null;
 
-    const aiResponse = await OpenAIService.getResponseWithFormat(
-      transcription,
-      user.id, // Use UUID, not phone number - for DB conversation history
-      'voice', // outputFormat: voice response
-      detectedLanguage, // outputLanguage: mirror user's language
-      firstName // firstName: for personalization
-    );
+    // Kavi: ground in the organization's approved materials, or refuse.
+    const kaviPhone = user?.phone_number || from;
+    const grounding = await KbRetrieval.contextFor(kaviPhone, transcription).catch((error) => {
+      logToFile('⚠️ Kavi grounding failed', { error: error.message });
+      return { active: false };
+    });
+
+    const aiResponse = grounding.active && grounding.refuse
+      ? KaviStrings.t(grounding.reason, detectedLanguage)
+      : await OpenAIService.getResponseWithFormat(
+        transcription,
+        user.id, // Use UUID, not phone number - for DB conversation history
+        'voice', // outputFormat: voice response
+        detectedLanguage, // outputLanguage: mirror user's language
+        firstName, // firstName: for personalization
+        grounding.active ? grounding.context : null // Kavi materials
+      );
+    KbRetrieval.record(kaviPhone, grounding, transcription, aiResponse);
     logToFile('AI response generated (format-aware)', {
       response: aiResponse,
       language: detectedLanguage,

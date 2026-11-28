@@ -4,6 +4,8 @@ const ContentService = require('../services/content.service');
 const LanguageDetectorService = require('../services/language-detector.service');
 const FeatureRegistrationService = require('../services/feature-registration.service');
 const ContextService = require('../services/context.service'); // Phase 2: Conditional Feature Context
+const KbRetrieval = require('../services/kavi/kb-retrieval.service'); // Kavi: org-grounded answers
+const KaviStrings = require('../services/kavi/kavi-strings');
 const redisService = require('../services/cache/railway-redis.service');
 const redis = redisService.redis; // Get Redis instance
 const CoachingService = require('../services/coaching-orchestrator.service');
@@ -2419,16 +2421,29 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
     }
   }
 
+  // Kavi: a teacher linked to an organization is answered only from that
+  // organization's approved materials, or gets a fixed refusal (no model call).
+  const kaviPhone = user?.phone_number || from;
+  const grounding = await KbRetrieval.contextFor(kaviPhone, messageBody).catch((error) => {
+    logToFile('⚠️ Kavi grounding failed', { error: error.message });
+    return { active: false };
+  });
+  if (grounding.active && !grounding.refuse) {
+    featureContext = [featureContext, grounding.context].filter(Boolean).join('\n\n');
+  }
+
   // Get AI response with format-aware prompting (text format, detected language)
-  const aiResponse = await OpenAIService.getResponseWithFormat(
-    messageBody,
-    user.id, // Use UUID, not phone number - for DB conversation history
-    'text', // outputFormat: always text for text messages
-    responseLanguage, // outputLanguage: use user's preferred language
-    firstName, // firstName: for personalization
-    featureContext // Phase 2: Feature context for past work references
-  );
-  logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName });
+  const aiResponse = grounding.active && grounding.refuse
+    ? KaviStrings.t(grounding.reason, responseLanguage)
+    : await OpenAIService.getResponseWithFormat(
+      messageBody,
+      user.id, // Use UUID, not phone number - for DB conversation history
+      'text', // outputFormat: always text for text messages
+      responseLanguage, // outputLanguage: use user's preferred language
+      firstName, // firstName: for personalization
+      featureContext // Phase 2: Feature context for past work references (+ Kavi materials)
+    );
+  logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName, kavi: grounding.active ? (grounding.refuse ? grounding.reason : 'grounded') : undefined });
 
   // Stop typing indicator before sending reply
   typingController.stop();
@@ -2436,6 +2451,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
   // Send reply
   await WhatsAppService.sendMessage(from, aiResponse);
   logToFile('Text response sent successfully');
+  KbRetrieval.record(kaviPhone, grounding, messageBody, aiResponse);
 
   // Store bot response in database with session
   if (user && sessionId) {
