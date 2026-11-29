@@ -1087,6 +1087,7 @@ async function handleVoiceMessage(message, from, user = null) {
       return { active: false };
     });
 
+    const kaviCalls = []; // Kavi: the answer's AI call, reported with the audit
     let aiResponse = grounding.active && grounding.refuse
       ? KaviStrings.t(grounding.reason, detectedLanguage)
       : await OpenAIService.getResponseWithFormat(
@@ -1096,10 +1097,10 @@ async function handleVoiceMessage(message, from, user = null) {
         detectedLanguage, // outputLanguage: mirror user's language
         firstName, // firstName: for personalization
         grounding.active ? grounding.context : null, // Kavi materials
-        { chat: KbRetrieval.chatFor(grounding) } // Kavi: the institution's chat model, if chosen
+        { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls) } // Kavi: the institution's chat model, if chosen
       );
     if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', detectedLanguage)}`;
-    KbRetrieval.record(kaviPhone, grounding, transcription, aiResponse);
+    KbRetrieval.record(kaviPhone, grounding, transcription, aiResponse, { calls: kaviCalls, channel: 'voice' });
     logToFile('AI response generated (format-aware)', {
       response: aiResponse,
       language: detectedLanguage,

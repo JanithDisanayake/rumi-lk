@@ -240,6 +240,19 @@ function resolveChosenModel(choice) {
 }
 
 /**
+ * The model id a call through getClient() actually runs on, for usage
+ * reporting: under roar every text call is pinned to LLM_MODEL; OpenRouter
+ * prefixes bare ids with `openai/`; direct OpenAI drops that prefix.
+ * @param {string} requested the model the call site named
+ */
+function effectiveModel(requested) {
+  const id = String(requested || DEFAULT_MODEL);
+  if (PROVIDER === 'roar') return endpoint.roarModel(process.env);
+  if (PROVIDER === 'openai') return id.replace(/^openai\//, '');
+  return id.includes('/') ? id : `openai/${id}`;
+}
+
+/**
  * Get current provider info (for diagnostics/health checks).
  */
 function getProviderInfo() {
@@ -257,4 +270,5 @@ module.exports = {
   getDefaultModel,
   getProviderInfo,
   resolveChosenModel,
+  effectiveModel,
 };

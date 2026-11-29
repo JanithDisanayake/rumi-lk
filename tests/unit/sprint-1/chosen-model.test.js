@@ -64,3 +64,18 @@ describe('resolveChosenModel', () => {
     expect(llm.resolveChosenModel({ id: 'gpt-4o', provider: 'openai' })).toBeNull();
   });
 });
+
+describe('effectiveModel (usage reporting)', () => {
+  let saved;
+  beforeEach(() => { saved = { ...process.env }; delete process.env.LLM_MODEL; });
+  afterEach(() => { process.env = saved; });
+
+  test('roar reports the pinned model, whatever the call site named', () => {
+    const { llm } = load({ LLM_PROVIDER: 'roar', ROAR_API_KEY: 'roar_live_test_key_000000' });
+    expect(llm.effectiveModel('gpt-4.1-mini')).toBe('qwen3.8-27b-lk');
+  });
+  test('openrouter prefixes bare ids; openai drops the prefix', () => {
+    expect(load({ LLM_PROVIDER: 'openrouter', OPENROUTER_API_KEY: 'k' }).llm.effectiveModel('gpt-4.1-mini')).toBe('openai/gpt-4.1-mini');
+    expect(load({ LLM_PROVIDER: 'openai', OPENAI_API_KEY: 'k' }).llm.effectiveModel('openai/gpt-4o')).toBe('gpt-4o');
+  });
+});

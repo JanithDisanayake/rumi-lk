@@ -2435,6 +2435,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
   }
 
   // Get AI response with format-aware prompting (text format, detected language)
+  const kaviCalls = []; // Kavi: the answer's AI call, reported with the audit (tokens → Roar AI charges)
   let aiResponse = grounding.active && grounding.refuse
     ? KaviStrings.t(grounding.reason, responseLanguage)
     : await OpenAIService.getResponseWithFormat(
@@ -2444,7 +2445,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
       responseLanguage, // outputLanguage: use user's preferred language
       firstName, // firstName: for personalization
       featureContext, // Phase 2: Feature context for past work references (+ Kavi materials)
-      { chat: KbRetrieval.chatFor(grounding) } // Kavi: the institution's chat model, if chosen
+      { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls) } // Kavi: the institution's chat model, if chosen
     );
   if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', responseLanguage)}`;
   logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName, kavi: grounding.active ? (grounding.refuse ? grounding.reason : 'grounded') : (grounding.noMatch ? 'general' : undefined) });
@@ -2455,7 +2456,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
   // Send reply
   await WhatsAppService.sendMessage(from, aiResponse);
   logToFile('Text response sent successfully');
-  KbRetrieval.record(kaviPhone, grounding, messageBody, aiResponse);
+  KbRetrieval.record(kaviPhone, grounding, messageBody, aiResponse, { calls: kaviCalls, channel: 'whatsapp' });
 
   // Store bot response in database with session
   if (user && sessionId) {

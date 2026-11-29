@@ -156,7 +156,7 @@ describe('record', () => {
     await new Promise((r) => setImmediate(r));
     const posts = calls.map((c) => [c.url, c.opts.body && JSON.parse(c.opts.body)]);
     expect(posts).toEqual([
-      [expect.stringContaining('/api/rumi/audit'), expect.objectContaining({ event: 'answer', phone: '94770000000', versionIds: ['101'] })],
+      [expect.stringContaining('/api/rumi/audit'), expect.objectContaining({ event: 'answer', phone: '94770000000', versionIds: ['101'], question: null })],
       [expect.stringContaining('/api/rumi/usage'), { tenant: 'esoft-demo', count: 1 }],
       [expect.stringContaining('/api/rumi/audit'), expect.objectContaining({ event: 'refusal', reason: 'notInMaterials' })],
     ]);
@@ -331,5 +331,74 @@ describe("the institution's chat model (portal models.chat)", () => {
     expect(llm.resolveChosenModel).toHaveBeenCalledWith({ id: 'gpt-4o', provider: 'openai' });
     expect(chatFor({ chatModel: null }, { llm })).toBeNull();
     expect(chatFor(null, { llm })).toBeNull();
+  });
+});
+
+describe('AI usage and the conversation, reported with the audit (Roar AI charges)', () => {
+  const { collect, aiCall } = require('../../bot/shared/services/kavi/kb-retrieval.service');
+  const HISTORY = [{ role: 'user', content: 'Who is the plants mascot?' }, { role: 'assistant', content: 'Kiri, a gecko.' }];
+  const roarLlm = (text) => {
+    const llm = fakeLlm(text);
+    const create = llm.create;
+    llm.create = jest.fn(async (p) => ({ ...(await create(p)), usage: { prompt_tokens: 120, completion_tokens: 9, prompt_tokens_details: { cached_tokens: 64 } } }));
+    llm.getClient = () => ({ chat: { completions: { create: llm.create } } });
+    llm.provider = 'roar';
+    llm.effectiveModel = () => 'qwen3.8-27b-lk';
+    return llm;
+  };
+
+  it('keeps the rewrite call, named by the model that ran, on the grounding result', async () => {
+    mockFetch();
+    const g = await contextFor('94770000010', 'What colour is it?', { env: ENV, history: HISTORY, llm: roarLlm('Kiri gecko colour') });
+    expect(g.calls).toEqual([expect.objectContaining({
+      purpose: 'rewrite', provider: 'roar', model: 'qwen3.8-27b-lk', inputTokens: 120, cachedInputTokens: 64, outputTokens: 9, status: 'ok',
+    })]);
+    expect(g.calls[0].prompt[1].content).toContain('Latest message: What colour is it?');
+  });
+
+  it('a first English question makes no rewrite call', async () => {
+    mockFetch();
+    expect((await contextFor('94770000011', 'Who is the plants mascot?', { env: ENV, llm: roarLlm('x') })).calls).toEqual([]);
+  });
+
+  it('collect() names the answer by the pinned model, or by the chosen one', () => {
+    const calls = [];
+    const llm = { provider: 'roar', effectiveModel: () => 'qwen3.8-27b-lk' };
+    const completion = { choices: [{ message: { content: '<think>x</think>Kiri is green.' } }], usage: { prompt_tokens: 900, completion_tokens: 40 } };
+    collect(calls, 'answer', { llm })({ requested: 'gpt-4.1-mini', chosen: false, messages: [{ role: 'user', content: 'q' }], completion, latencyMs: 812.4 });
+    collect(calls, 'answer', { llm })({ requested: 'qwen3.8-27b', chosen: true, messages: [], completion });
+    expect(calls[0]).toMatchObject({ purpose: 'answer', model: 'qwen3.8-27b-lk', inputTokens: 900, outputTokens: 40, latencyMs: 812, response: 'Kiri is green.' });
+    expect(calls[1].model).toBe('qwen3.8-27b');
+    expect(aiCall({ purpose: 'answer', model: 'm', error: new Error('down') }, { llm })).toMatchObject({ status: 'error', error: 'down', inputTokens: 0 });
+  });
+
+  it("record() keeps a teacher's chat out: tokens and outcome only, no question, reply or prompts", async () => {
+    const calls = mockFetch();
+    const rewrite = { purpose: 'rewrite', model: 'qwen3.8-27b-lk', inputTokens: 180, prompt: [{ role: 'user', content: 'secret q' }], response: 'q rewritten' };
+    const answer = { purpose: 'answer', model: 'qwen3.8-27b-lk', inputTokens: 2400, prompt: [{ role: 'user', content: 'secret q' }], response: 'secret a' };
+    for (const channel of ['whatsapp', 'voice', undefined]) {
+      record('94770000012', { active: true, refuse: false, tenant: 'esoft-demo', versionIds: ['101'], calls: [rewrite] }, 'secret q', 'secret a', { calls: [answer], channel });
+    }
+    await new Promise((r) => setImmediate(r));
+    const bodies = calls.filter((c) => c.url.includes('/api/rumi/audit')).map((c) => JSON.parse(c.opts.body));
+    expect(bodies).toHaveLength(3);
+    for (const body of bodies) {
+      expect(body).toMatchObject({ question: null, answer: null, versionIds: ['101'] });
+      expect(body.usage).toEqual([
+        expect.objectContaining({ purpose: 'rewrite', inputTokens: 180, prompt: null, response: null }),
+        expect.objectContaining({ purpose: 'answer', inputTokens: 2400, prompt: null, response: null }),
+      ]);
+      expect(JSON.stringify(body)).not.toContain('secret');
+    }
+  });
+
+  it('record() sends the admin test chat whole: question, reply and prompts', async () => {
+    const calls = mockFetch();
+    const answer = { purpose: 'answer', model: 'qwen3.8-27b-lk', prompt: [{ role: 'user', content: 'q' }], response: 'a' };
+    record(undefined, { active: true, refuse: false, tenant: 'esoft-demo', versionIds: ['101'], calls: [] }, 'q', 'x'.repeat(6000), { calls: [answer], channel: 'portal' });
+    await new Promise((r) => setImmediate(r));
+    const body = JSON.parse(calls.find((c) => c.url.includes('/api/rumi/audit')).opts.body);
+    expect(body).toMatchObject({ channel: 'portal', question: 'q', usage: [answer] });
+    expect(body.answer).toHaveLength(6000);
   });
 });

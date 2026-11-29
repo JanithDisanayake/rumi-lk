@@ -96,7 +96,7 @@ router.post('/ask', async (req, res) => {
     }
     if (grounding.refuse) {
       const answer = KaviStrings.t(grounding.reason, language);
-      KbRetrieval.record(phone, grounding, question, answer);
+      KbRetrieval.record(phone, grounding, question, answer, { channel: 'portal' });
       return res.json({ decision: 'refused', reason: grounding.reason, answer, citations: [], language,
         searchQuery: grounding.searchQuery || null });
     }
@@ -107,22 +107,25 @@ router.post('/ask', async (req, res) => {
     const system = grounding.noMatch
       ? `You are Rumi, a teaching assistant for teachers. Reply in clear, simple ${languageName}.`
       : `You are Rumi, a teaching assistant. Reply in clear, simple ${languageName}.\n\n${grounding.context}`;
+    const requested = chosen ? chosen.model : getDefaultModel();
+    const messages = [{ role: 'system', content: system }, ...turns, { role: 'user', content: String(question) }];
+    const calls = [];
+    const onCompletion = KbRetrieval.collect(calls);
+    const startedAt = Date.now();
     const completion = await (chosen ? chosen.client : getClient()).chat.completions.create({
-      model: chosen ? chosen.model : getDefaultModel(),
-      messages: [{ role: 'system', content: system }, ...turns, { role: 'user', content: String(question) }],
-      max_tokens: 800,
-      temperature: 0.2,
+      model: requested, messages, max_tokens: 800, temperature: 0.2,
     });
+    onCompletion({ requested, chosen: Boolean(chosen), messages, completion, latencyMs: Date.now() - startedAt });
     let answer = String(completion.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
     if (grounding.noMatch) answer = `${answer}\n\n${KaviStrings.t('generalNote', language)}`;
-    KbRetrieval.record(phone, grounding, question, answer);
+    KbRetrieval.record(phone, grounding, question, answer, { calls, channel: 'portal' });
     return res.json({
       decision: grounding.noMatch ? 'general' : 'grounded',
       answer,
       citations: grounding.noMatch ? [] : grounding.citations,
       language,
       searchQuery: grounding.searchQuery || null,
-      model: chosen ? chosen.model : getDefaultModel(),
+      model: calls[0] ? calls[0].model : requested,
     });
   } catch (error) {
     logToFile('⚠️ Kavi ask failed', { error: error.message });

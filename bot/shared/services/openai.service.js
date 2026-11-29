@@ -630,8 +630,10 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
    * @param {string} language - Output language ('en' or 'ur')
    * @param {string|null} firstName - User's first name (optional)
    * @param {string|null} featureContext - Phase 2: Conditional feature context (optional)
-   * @param {{chat?: {client: object, model: string}|null}} [options] - chat: a model chosen
-   *   outside Rumi (Kavi portal, via llm-client.resolveChosenModel); default gpt-4.1-mini
+   * @param {{chat?: {client: object, model: string}|null, onCompletion?: Function}} [options] - chat: a
+   *   model chosen outside Rumi (Kavi portal, via llm-client.resolveChosenModel); default gpt-4.1-mini.
+   *   onCompletion({ requested, chosen, messages, completion, latencyMs, error }) is told about the
+   *   model call (Kavi usage reporting); it never affects the reply.
    * @returns {Promise<string>} AI response
    */
   async getResponseWithFormat(userMessage, userId, format, language, firstName = null, featureContext = null, options = {}) {
@@ -673,12 +675,25 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
       const voiceMaxTokens = isRTL ? 400 : 250;
 
       const chosen = options && options.chat;
-      const completion = await (chosen ? chosen.client : this.openai).chat.completions.create({
-        model: chosen ? chosen.model : 'gpt-4.1-mini',
-        messages: messages,
-        max_tokens: format === 'voice' ? voiceMaxTokens : 500,
-        temperature: 0.7,
-      });
+      const requested = chosen ? chosen.model : 'gpt-4.1-mini';
+      const report = (extra) => {
+        if (typeof (options && options.onCompletion) !== 'function') return;
+        try { options.onCompletion({ requested, chosen: Boolean(chosen), messages, ...extra }); } catch (_) { /* reporting never breaks a reply */ }
+      };
+      const startedAt = Date.now();
+      let completion;
+      try {
+        completion = await (chosen ? chosen.client : this.openai).chat.completions.create({
+          model: requested,
+          messages: messages,
+          max_tokens: format === 'voice' ? voiceMaxTokens : 500,
+          temperature: 0.7,
+        });
+      } catch (callError) {
+        report({ error: callError, latencyMs: Date.now() - startedAt });
+        throw callError;
+      }
+      report({ completion, latencyMs: Date.now() - startedAt });
 
       const aiResponse = completion.choices[0].message.content;
 

@@ -60,45 +60,88 @@ function cleanHistory(history, question) {
 }
 
 /**
+ * One AI call as the portal stores it (POST /api/rumi/audit `usage`): tokens
+ * and the model that actually ran, so the portal prices it at that model's
+ * rate (Roar AI's, on LLM_PROVIDER=roar). Cost is left to the portal.
+ */
+function aiCall({ purpose, model, messages, completion, latencyMs, error }, { llm } = {}) {
+  const client = llm || require('../llm-client');
+  const usage = (completion && completion.usage) || {};
+  const text = completion ? String(completion.choices?.[0]?.message?.content || '') : '';
+  return {
+    purpose,
+    provider: client.provider || (client.getProviderInfo ? client.getProviderInfo().provider : null),
+    model: String(model || ''),
+    inputTokens: Number(usage.prompt_tokens) || 0,
+    cachedInputTokens: Number(usage.prompt_tokens_details?.cached_tokens) || 0,
+    outputTokens: Number(usage.completion_tokens) || 0,
+    latencyMs: Number.isFinite(latencyMs) ? Math.round(latencyMs) : null,
+    prompt: Array.isArray(messages) ? messages : null,
+    response: text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() || null,
+    status: error ? 'error' : 'ok',
+    error: error ? String(error.message || error).slice(0, 500) : null,
+  };
+}
+
+/**
+ * An onCompletion hook (OpenAIService.getResponseWithFormat) that adds the
+ * answer call to `calls`, named by the model it really ran on.
+ */
+function collect(calls, purpose = 'answer', { llm } = {}) {
+  return ({ requested, chosen, messages, completion, latencyMs, error }) => {
+    const client = llm || require('../llm-client');
+    const model = chosen ? requested : (client.effectiveModel ? client.effectiveModel(requested) : requested);
+    calls.push(aiCall({ purpose, model, messages, completion, latencyMs, error }, { llm: client }));
+  };
+}
+
+/**
  * The question as a standalone English search query: pronouns resolved from
  * the conversation, Sinhala/Tamil translated (the embedding model matches
  * them poorly against English materials). Only used to SEARCH — the answer
  * is still written from the retrieved excerpts, in the teacher's language.
  * Returns null when no rewrite is needed or the model call fails.
  */
-async function searchQuery(question, history, { llm } = {}) {
+async function searchQuery(question, history, { llm, calls } = {}) {
   const turns = cleanHistory(history, question);
   const nonLatin = /[^\u0000-\u024F\s\d\p{P}\p{S}]/u.test(String(question));
   if (!turns.length && !nonLatin) return null;
+  const client = llm || require('../llm-client');
+  const requested = client.getDefaultModel();
+  const model = client.effectiveModel ? client.effectiveModel(requested) : requested;
+  let messages;
+  const startedAt = Date.now();
   try {
-    const client = llm || require('../llm-client');
     const transcript = turns.map((m) => `${m.role === 'user' ? 'Teacher' : 'Assistant'}: ${m.content}`).join('\n');
     const provider = client.provider || require('../../config/llm-endpoint').providerOf(process.env);
+    messages = [
+      { role: 'system', content: 'You turn a teacher\'s latest message into ONE standalone English search query for '
+        + 'looking up their course materials. Replace pronouns and references ("it", "that", "the second one") with '
+        + 'what they refer to in the conversation. Translate to English; where a word has several possible English '
+        + 'meanings in a school context, include the likely ones (e.g. "mascot or pet"). '
+        + 'Output only the query, nothing else.' },
+      { role: 'user', content: `${transcript ? `Conversation:\n${transcript}\n\n` : ''}Latest message: ${question}` },
+    ];
     const request = client.getClient().chat.completions.create({
-      model: client.getDefaultModel(),
+      model: requested,
       temperature: 0,
       max_tokens: 120,
       // Roar's Qwen model thinks first by default and spends the whole budget on it.
       ...(provider === 'roar' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
-      messages: [
-        { role: 'system', content: 'You turn a teacher\'s latest message into ONE standalone English search query for '
-          + 'looking up their course materials. Replace pronouns and references ("it", "that", "the second one") with '
-          + 'what they refer to in the conversation. Translate to English; where a word has several possible English '
-          + 'meanings in a school context, include the likely ones (e.g. "mascot or pet"). '
-          + 'Output only the query, nothing else.' },
-        { role: 'user', content: `${transcript ? `Conversation:\n${transcript}\n\n` : ''}Latest message: ${question}` },
-      ],
+      messages,
     });
     const completion = await Promise.race([
       request,
       new Promise((_, reject) => setTimeout(() => reject(new Error('rewrite timeout')), REWRITE_TIMEOUT_MS).unref?.()),
     ]);
+    if (calls) calls.push(aiCall({ purpose: 'rewrite', model, messages, completion, latencyMs: Date.now() - startedAt }, { llm: client }));
     const text = String(completion?.choices?.[0]?.message?.content || '')
       .replace(/<think>[\s\S]*?<\/think>/gi, '').trim().split('\n').filter(Boolean).pop() || '';
     const query = text.replace(/^(query|search query)\s*:\s*/i, '').replace(/^["']|["']$/g, '').trim();
     return query && query.length <= 500 && query.toLowerCase() !== String(question).trim().toLowerCase() ? query : null;
   } catch (error) {
     logToFile('⚠️ Kavi query rewrite failed', { error: error.message });
+    if (calls && messages) calls.push(aiCall({ purpose: 'rewrite', model, messages, latencyMs: Date.now() - startedAt, error }, { llm: client }));
     return null;
   }
 }
@@ -182,8 +225,14 @@ async function contextForTenant(tenant, question, { env = process.env, history, 
   return ground(who, question, { env, history, llm });
 }
 
-/** Pre-generation checks, search and context for one access result. */
-async function ground(who, question, { env, forceStrict = false, history, llm }) {
+/** Pre-generation checks, search and context; `calls` = the AI calls made on the way (reported with the audit). */
+async function ground(who, question, options) {
+  const calls = [];
+  const result = await groundChecked(who, question, { ...options, calls });
+  return { ...result, calls };
+}
+
+async function groundChecked(who, question, { env, forceStrict = false, history, llm, calls }) {
   // The portal's chat model for this institution ({id, provider}), or null: Rumi's own.
   const chatModel = (who.models && who.models.chat && who.models.chat.id) ? who.models.chat : null;
   const base = { active: true, tenant: who.tenant, institution: who.institution, chatModel };
@@ -201,7 +250,7 @@ async function ground(who, question, { env, forceStrict = false, history, llm })
   }
 
   const k = topK(env);
-  const rewritten = await searchQuery(question, history, { llm });
+  const rewritten = await searchQuery(question, history, { llm, calls });
   const queries = rewritten ? [question, rewritten] : [question];
   let chunks;
   try {
@@ -252,8 +301,21 @@ function chatFor(grounding, { llm } = {}) {
   return client.resolveChosenModel(grounding.chatModel);
 }
 
-/** Audit + usage after a Kavi teacher's question was answered or refused. */
-function record(phone, grounding, question, answer) {
+/**
+ * Audit + usage after a Kavi question was answered or refused, with every AI
+ * call behind it (the rewrite from grounding.calls, the answer from `calls`)
+ * so the portal can charge it.
+ *
+ * Teachers' chats are not stored: for WhatsApp and voice the audit carries
+ * the outcome, sources and token counts, but no question, reply, prompt or
+ * model output. Only the portal's admin test chat (`channel: 'portal'`)
+ * sends its text, which the portal keeps as chat history.
+ * @param {{calls?: object[], channel?: 'whatsapp'|'voice'|'portal'}} [opts]
+ */
+function record(phone, grounding, question, answer, { calls = [], channel } = {}) {
+  const keepText = channel === 'portal';
+  const usage = [...(grounding && grounding.calls ? grounding.calls : []), ...calls]
+    .map((c) => (keepText ? c : { ...c, prompt: null, response: null }));
   if (!grounding || !grounding.tenant || !(grounding.active || grounding.noMatch)) return;
   const event = grounding.refuse ? 'refusal' : 'answer';
   kavi.audit({
@@ -263,10 +325,12 @@ function record(phone, grounding, question, answer) {
     // a non-strict institution's question its materials don't cover: answered as general guidance
     reason: grounding.refuse ? grounding.reason : (grounding.noMatch ? 'general' : undefined),
     versionIds: grounding.noMatch ? [] : (grounding.versionIds || []),
-    question: String(question || '').slice(0, 2000),
-    answer: String(answer || '').slice(0, 4000),
+    question: keepText ? String(question || '').slice(0, 4000) : null,
+    answer: keepText ? String(answer || '').slice(0, 16000) : null,
+    channel: channel || null,
+    usage,
   });
   if (!grounding.refuse) kavi.usage(grounding.tenant);
 }
 
-module.exports = { contextFor, contextForTenant, record, chatFor, buildContext, searchQuery, mergeChunks, scriptLanguage, numberedRefs, titledVersions };
+module.exports = { contextFor, contextForTenant, record, chatFor, collect, aiCall, buildContext, searchQuery, mergeChunks, scriptLanguage, numberedRefs, titledVersions };
