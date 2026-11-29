@@ -7,7 +7,9 @@
  * the institution's whole published library, with its own strict setting.
  * Body: { tenant, phone?, question, history?: [{role, content}], language? }
  * Reply: { decision: 'grounded'|'refused'|'general'|'normal', reason?, answer,
- *          citations, language, searchQuery? }
+ *          citations, language, searchQuery?, model? }
+ *   model = the chat model that answered: the institution's choice from the
+ *           portal (access `models.chat`) when Rumi's provider can call it.
  *   general = strict off and the materials don't cover it: a normal answer,
  *             marked as not from the materials. normal = number not linked.
  * /store/* — the document index in Rumi's own database (services/kavi/kavi-store).
@@ -100,12 +102,13 @@ router.post('/ask', async (req, res) => {
     }
 
     const { getClient, getDefaultModel } = require('../services/llm-client');
+    const chosen = KbRetrieval.chatFor(grounding);
     const languageName = LANGUAGE_NAMES[language] || "the teacher's language";
     const system = grounding.noMatch
       ? `You are Rumi, a teaching assistant for teachers. Reply in clear, simple ${languageName}.`
       : `You are Rumi, a teaching assistant. Reply in clear, simple ${languageName}.\n\n${grounding.context}`;
-    const completion = await getClient().chat.completions.create({
-      model: getDefaultModel(),
+    const completion = await (chosen ? chosen.client : getClient()).chat.completions.create({
+      model: chosen ? chosen.model : getDefaultModel(),
       messages: [{ role: 'system', content: system }, ...turns, { role: 'user', content: String(question) }],
       max_tokens: 800,
       temperature: 0.2,
@@ -119,6 +122,7 @@ router.post('/ask', async (req, res) => {
       citations: grounding.noMatch ? [] : grounding.citations,
       language,
       searchQuery: grounding.searchQuery || null,
+      model: chosen ? chosen.model : getDefaultModel(),
     });
   } catch (error) {
     logToFile('⚠️ Kavi ask failed', { error: error.message });

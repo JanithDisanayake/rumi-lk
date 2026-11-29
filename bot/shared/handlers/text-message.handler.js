@@ -2443,7 +2443,8 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
       'text', // outputFormat: always text for text messages
       responseLanguage, // outputLanguage: use user's preferred language
       firstName, // firstName: for personalization
-      featureContext // Phase 2: Feature context for past work references (+ Kavi materials)
+      featureContext, // Phase 2: Feature context for past work references (+ Kavi materials)
+      { chat: KbRetrieval.chatFor(grounding) } // Kavi: the institution's chat model, if chosen
     );
   if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', responseLanguage)}`;
   logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName, kavi: grounding.active ? (grounding.refuse ? grounding.reason : 'grounded') : (grounding.noMatch ? 'general' : undefined) });

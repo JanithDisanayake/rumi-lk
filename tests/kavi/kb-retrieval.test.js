@@ -299,3 +299,37 @@ describe('numbered references (Session 9, Week 06...)', () => {
     expect(g).toMatchObject({ refuse: true, reason: 'notInMaterials' });
   });
 });
+
+describe("the institution's chat model (portal models.chat)", () => {
+  const { chatFor } = require('../../bot/shared/services/kavi/kb-retrieval.service');
+
+  it('carries the chosen chat model on a grounded result, and none when the portal sends none', async () => {
+    mockFetch({ access: reply(200, { ...ACCESS, models: { chat: { id: 'gpt-4o', provider: 'openai' }, embedding: null, source: 'institution' } }) });
+    const g = await contextFor('94770000001', 'What is the mascot?', { env: ENV });
+    expect(g.refuse).toBe(false);
+    expect(g.chatModel).toEqual({ id: 'gpt-4o', provider: 'openai' });
+
+    kavi._reset();
+    mockFetch({ access: reply(200, { ...ACCESS, models: { chat: null, embedding: null, source: 'rumi' } }) });
+    expect((await contextFor('94770000002', 'What is the mascot?', { env: ENV })).chatModel).toBeNull();
+  });
+
+  it('carries it on a non-strict general answer too', async () => {
+    mockFetch({
+      access: reply(200, { ...ACCESS, grounding: { strict: false, threshold: 0.5 }, models: { chat: { id: 'gpt-4o', provider: 'openai' }, source: 'default' } }),
+      search: reply(200, { chunks: [] }),
+    });
+    const g = await contextFor('94770000003', 'Unrelated question', { env: ENV });
+    expect(g.noMatch).toBe(true);
+    expect(g.chatModel).toEqual({ id: 'gpt-4o', provider: 'openai' });
+  });
+
+  it('chatFor resolves the choice through llm-client, and is null without one', () => {
+    const resolved = { client: {}, model: 'openai/gpt-4o' };
+    const llm = { resolveChosenModel: jest.fn(() => resolved) };
+    expect(chatFor({ chatModel: { id: 'gpt-4o', provider: 'openai' } }, { llm })).toBe(resolved);
+    expect(llm.resolveChosenModel).toHaveBeenCalledWith({ id: 'gpt-4o', provider: 'openai' });
+    expect(chatFor({ chatModel: null }, { llm })).toBeNull();
+    expect(chatFor(null, { llm })).toBeNull();
+  });
+});

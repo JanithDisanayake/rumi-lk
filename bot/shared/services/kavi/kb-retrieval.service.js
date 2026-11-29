@@ -184,7 +184,9 @@ async function contextForTenant(tenant, question, { env = process.env, history, 
 
 /** Pre-generation checks, search and context for one access result. */
 async function ground(who, question, { env, forceStrict = false, history, llm }) {
-  const base = { active: true, tenant: who.tenant, institution: who.institution };
+  // The portal's chat model for this institution ({id, provider}), or null: Rumi's own.
+  const chatModel = (who.models && who.models.chat && who.models.chat.id) ? who.models.chat : null;
+  const base = { active: true, tenant: who.tenant, institution: who.institution, chatModel };
   if (who.active === false) return { ...base, refuse: true, reason: 'suspended' };
   if (who.overQuota) return { ...base, refuse: true, reason: 'overQuota' };
 
@@ -239,6 +241,17 @@ async function ground(who, question, { env, forceStrict = false, history, llm })
   };
 }
 
+/**
+ * The client and model to answer with: the institution's chat model chosen in
+ * the Kavi portal, or null (keep Rumi's own) when none is chosen or Rumi's
+ * provider cannot call it.
+ */
+function chatFor(grounding, { llm } = {}) {
+  if (!grounding || !grounding.chatModel) return null;
+  const client = llm || require('../llm-client');
+  return client.resolveChosenModel(grounding.chatModel);
+}
+
 /** Audit + usage after a Kavi teacher's question was answered or refused. */
 function record(phone, grounding, question, answer) {
   if (!grounding || !grounding.tenant || !(grounding.active || grounding.noMatch)) return;
@@ -256,4 +269,4 @@ function record(phone, grounding, question, answer) {
   if (!grounding.refuse) kavi.usage(grounding.tenant);
 }
 
-module.exports = { contextFor, contextForTenant, record, buildContext, searchQuery, mergeChunks, scriptLanguage, numberedRefs, titledVersions };
+module.exports = { contextFor, contextForTenant, record, chatFor, buildContext, searchQuery, mergeChunks, scriptLanguage, numberedRefs, titledVersions };

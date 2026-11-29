@@ -1095,7 +1095,8 @@ async function handleVoiceMessage(message, from, user = null) {
         'voice', // outputFormat: voice response
         detectedLanguage, // outputLanguage: mirror user's language
         firstName, // firstName: for personalization
-        grounding.active ? grounding.context : null // Kavi materials
+        grounding.active ? grounding.context : null, // Kavi materials
+        { chat: KbRetrieval.chatFor(grounding) } // Kavi: the institution's chat model, if chosen
       );
     if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', detectedLanguage)}`;
     KbRetrieval.record(kaviPhone, grounding, transcription, aiResponse);

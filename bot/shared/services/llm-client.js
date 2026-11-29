@@ -171,6 +171,74 @@ function getClientForModel(model, { job = null } = {}) {
   return { client: _openaiDirectClient, model: bare, job };
 }
 
+let _roarPassthroughClient = null;
+
+/** Roar client that keeps the model a call names (the shared one pins every call to LLM_MODEL). */
+function roarPassthroughClient() {
+  if (!_roarPassthroughClient) {
+    const ep = endpoint.resolveEndpoint(process.env);
+    const client = new OpenAI({
+      apiKey: ep.apiKey,
+      baseURL: ep.baseURL,
+      defaultHeaders: { 'X-Title': 'Rumi Teaching Assistant' },
+    });
+    const originalCreate = client.chat.completions.create.bind(client.chat.completions);
+    client.chat.completions.create = (params, options) => {
+      const clean = { ...params };
+      for (const k of GATEWAY_STRIPPED_PARAMS) delete clean[k];
+      return originalCreate(clean, options);
+    };
+    _roarPassthroughClient = client;
+  }
+  return _roarPassthroughClient;
+}
+
+const _refusedChoices = new Set();
+
+/**
+ * The client and model id for a chat model chosen outside Rumi — the Kavi
+ * portal's per-institution choice, `{ id, provider }` with `id` exactly as the
+ * provider's API names it. Rumi talks to one provider (LLM_PROVIDER), so a
+ * choice it cannot reach there returns null and the caller keeps Rumi's own
+ * model:
+ *   roar        a `roar` model, called as named
+ *   openai      an `openai` model (an `openai/` prefix is dropped)
+ *   openrouter  any vendor but roar: `<provider>/<id>` unless the id has a `/`
+ *
+ * @param {{id: string, provider?: string}|null} choice
+ * @returns {{client: object, model: string}|null}
+ */
+function resolveChosenModel(choice) {
+  const id = String((choice && choice.id) || '').trim();
+  if (!id) return null;
+  const vendor = String((choice && choice.provider) || '').trim().toLowerCase();
+
+  let resolved = null;
+  if (PROVIDER === 'roar') {
+    if (vendor === 'roar') resolved = { client: roarPassthroughClient(), model: id };
+  } else if (PROVIDER === 'openai') {
+    if ((vendor === 'openai' || !vendor) && (!id.includes('/') || /^openai\//.test(id))) {
+      resolved = getClientForModel(id.replace(/^openai\//, ''));
+    }
+  } else if (vendor !== 'roar') {
+    resolved = { client: getClient(), model: id.includes('/') ? id : `${vendor || 'openai'}/${id}` };
+  }
+
+  if (!resolved) {
+    const key = `${vendor}|${id}`;
+    if (!_refusedChoices.has(key)) {
+      _refusedChoices.add(key);
+      try {
+        require('../utils/logger').logToFile('⚠️ LLM: a chosen model cannot be called on this provider — using Rumi\'s own model', {
+          provider: PROVIDER, chosen: id, chosenProvider: vendor || null,
+        }, 'warn');
+      } catch (_) { /* a log is not worth a failed call */ }
+    }
+    return null;
+  }
+  return { client: resolved.client, model: resolved.model };
+}
+
 /**
  * Get current provider info (for diagnostics/health checks).
  */
@@ -188,4 +256,5 @@ module.exports = {
   getClientForModel,
   getDefaultModel,
   getProviderInfo,
+  resolveChosenModel,
 };
