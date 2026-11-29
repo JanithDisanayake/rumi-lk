@@ -2423,8 +2423,10 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
 
   // Kavi: a teacher linked to an organization is answered only from that
   // organization's approved materials, or gets a fixed refusal (no model call).
+  // Recent turns let a follow-up ("what colour is it?") find the right passage.
   const kaviPhone = user?.phone_number || from;
-  const grounding = await KbRetrieval.contextFor(kaviPhone, messageBody).catch((error) => {
+  const kaviHistory = user ? await OpenAIService.getConversationHistory(user.id).catch(() => []) : [];
+  const grounding = await KbRetrieval.contextFor(kaviPhone, messageBody, { history: kaviHistory }).catch((error) => {
     logToFile('⚠️ Kavi grounding failed', { error: error.message });
     return { active: false };
   });
@@ -2433,7 +2435,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
   }
 
   // Get AI response with format-aware prompting (text format, detected language)
-  const aiResponse = grounding.active && grounding.refuse
+  let aiResponse = grounding.active && grounding.refuse
     ? KaviStrings.t(grounding.reason, responseLanguage)
     : await OpenAIService.getResponseWithFormat(
       messageBody,
@@ -2443,7 +2445,8 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
       firstName, // firstName: for personalization
       featureContext // Phase 2: Feature context for past work references (+ Kavi materials)
     );
-  logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName, kavi: grounding.active ? (grounding.refuse ? grounding.reason : 'grounded') : undefined });
+  if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', responseLanguage)}`;
+  logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName, kavi: grounding.active ? (grounding.refuse ? grounding.reason : 'grounded') : (grounding.noMatch ? 'general' : undefined) });
 
   // Stop typing indicator before sending reply
   typingController.stop();

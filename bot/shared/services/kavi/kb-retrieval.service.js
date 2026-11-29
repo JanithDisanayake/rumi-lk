@@ -6,6 +6,10 @@
  * contextFor() decides, before any model call, one of three outcomes:
  *   { active: false }                       not a Kavi teacher (or feature off):
  *                                           answer as normal Rumi
+ *   { active: false, noMatch: true, ... }   a non-strict institution's question
+ *                                           its materials don't cover: answer
+ *                                           as normal Rumi, marked as general
+ *                                           guidance (kavi-strings generalNote)
  *   { active: true, refuse: true, reason }  send the fixed reply for `reason`
  *                                           (kavi-strings.js); no model call
  *   { active: true, refuse: false, context, citations, ... }
@@ -31,6 +35,83 @@ const FEATURE = FEATURES.find((f) => f.id === 'kavi_kb');
 function topK(env) {
   const n = parseInt(env.KB_TOP_K, 10);
   return Number.isFinite(n) && n > 0 ? Math.min(n, 20) : 5;
+}
+
+const REWRITE_TIMEOUT_MS = 8000;
+
+/** 'si' / 'ta' when the text is written in Sinhala or Tamil script, else null. */
+function scriptLanguage(text) {
+  const s = String(text || '');
+  const count = (re) => (s.match(re) || []).length;
+  const si = count(/[\u0D80-\u0DFF]/g);
+  const ta = count(/[\u0B80-\u0BFF]/g);
+  if (!si && !ta) return null;
+  return si >= ta ? 'si' : 'ta';
+}
+
+/** Recent user/assistant turns, oldest first, without the current question. */
+function cleanHistory(history, question) {
+  const turns = (Array.isArray(history) ? history : [])
+    .filter((m) => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string' && m.content.trim())
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 1000) }));
+  const last = turns[turns.length - 1];
+  if (last && last.role === 'user' && last.content.trim() === String(question).trim()) turns.pop();
+  return turns.slice(-6);
+}
+
+/**
+ * The question as a standalone English search query: pronouns resolved from
+ * the conversation, Sinhala/Tamil translated (the embedding model matches
+ * them poorly against English materials). Only used to SEARCH — the answer
+ * is still written from the retrieved excerpts, in the teacher's language.
+ * Returns null when no rewrite is needed or the model call fails.
+ */
+async function searchQuery(question, history, { llm } = {}) {
+  const turns = cleanHistory(history, question);
+  const nonLatin = /[^\u0000-\u024F\s\d\p{P}\p{S}]/u.test(String(question));
+  if (!turns.length && !nonLatin) return null;
+  try {
+    const client = llm || require('../llm-client');
+    const transcript = turns.map((m) => `${m.role === 'user' ? 'Teacher' : 'Assistant'}: ${m.content}`).join('\n');
+    const provider = client.provider || require('../../config/llm-endpoint').providerOf(process.env);
+    const request = client.getClient().chat.completions.create({
+      model: client.getDefaultModel(),
+      temperature: 0,
+      max_tokens: 120,
+      // Roar's Qwen model thinks first by default and spends the whole budget on it.
+      ...(provider === 'roar' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+      messages: [
+        { role: 'system', content: 'You turn a teacher\'s latest message into ONE standalone English search query for '
+          + 'looking up their course materials. Replace pronouns and references ("it", "that", "the second one") with '
+          + 'what they refer to in the conversation. Translate to English; where a word has several possible English '
+          + 'meanings in a school context, include the likely ones (e.g. "mascot or pet"). '
+          + 'Output only the query, nothing else.' },
+        { role: 'user', content: `${transcript ? `Conversation:\n${transcript}\n\n` : ''}Latest message: ${question}` },
+      ],
+    });
+    const completion = await Promise.race([
+      request,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('rewrite timeout')), REWRITE_TIMEOUT_MS).unref?.()),
+    ]);
+    const text = String(completion?.choices?.[0]?.message?.content || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '').trim().split('\n').filter(Boolean).pop() || '';
+    const query = text.replace(/^(query|search query)\s*:\s*/i, '').replace(/^["']|["']$/g, '').trim();
+    return query && query.length <= 500 && query.toLowerCase() !== String(question).trim().toLowerCase() ? query : null;
+  } catch (error) {
+    logToFile('⚠️ Kavi query rewrite failed', { error: error.message });
+    return null;
+  }
+}
+
+/** Best score per chunk across several searches, highest first. */
+function mergeChunks(lists, k) {
+  const best = new Map();
+  for (const chunk of lists.flat()) {
+    const key = `${chunk.versionId}|${chunk.page}|${String(chunk.content || '').slice(0, 200)}`;
+    const seen = best.get(key);
+    if (!seen || Number(chunk.score) > Number(seen.score)) best.set(key, chunk);
+  }
+  return [...best.values()].sort((a, b) => Number(b.score) - Number(a.score)).slice(0, k);
 }
 
 function label(chunk) {
@@ -62,28 +143,28 @@ function buildContext(institution, chunks, strict) {
  * @param {string} question
  * @returns {Promise<object>} see module header
  */
-async function contextFor(phone, question, { env = process.env } = {}) {
+async function contextFor(phone, question, { env = process.env, history, llm } = {}) {
   if (!FEATURE || !isFeatureAvailable(FEATURE, env)) return { active: false };
 
   const who = await kavi.access(phone, { env });
   if (!who.linked) return { active: false };
   if (who.unavailable) return { active: true, refuse: true, reason: 'unavailable' };
-  return ground(who, question, { env });
+  return ground(who, question, { env, history, llm });
 }
 
 /**
  * The portal's admin test chat: an institution's whole published library,
- * always strict (answers only from the documents, never outside knowledge).
+ * with the institution's own strict setting (what its teachers get).
  */
-async function contextForTenant(tenant, question, { env = process.env } = {}) {
+async function contextForTenant(tenant, question, { env = process.env, history, llm } = {}) {
   if (!FEATURE || !isFeatureAvailable(FEATURE, env)) return { active: true, refuse: true, reason: 'unavailable', tenant };
   const who = await kavi.accessTenant(tenant, { env });
   if (!who) return { active: true, refuse: true, reason: 'unavailable', tenant };
-  return ground(who, question, { env, forceStrict: true });
+  return ground(who, question, { env, history, llm });
 }
 
 /** Pre-generation checks, search and context for one access result. */
-async function ground(who, question, { env, forceStrict = false }) {
+async function ground(who, question, { env, forceStrict = false, history, llm }) {
   const base = { active: true, tenant: who.tenant, institution: who.institution };
   if (who.active === false) return { ...base, refuse: true, reason: 'suspended' };
   if (who.overQuota) return { ...base, refuse: true, reason: 'overQuota' };
@@ -91,20 +172,29 @@ async function ground(who, question, { env, forceStrict = false }) {
   const strict = forceStrict || (who.grounding ? who.grounding.strict !== false : true);
   const threshold = Number(who.grounding && who.grounding.threshold) || 0;
   const versionIds = (who.versions || []).map((v) => v.versionId);
+  // Not strict and nothing usable: answer as normal Rumi (noMatch tells the
+  // caller why, so it can label the answer "not from your materials").
+  const noMatch = { ...base, active: false, noMatch: true, strict: false, versionIds };
   if (!versionIds.length) {
-    return strict ? { ...base, refuse: true, reason: 'notInMaterials', versionIds } : { active: false };
+    return strict ? { ...base, refuse: true, reason: 'notInMaterials', versionIds } : noMatch;
   }
 
+  const k = topK(env);
+  const rewritten = await searchQuery(question, history, { llm });
+  const queries = rewritten ? [question, rewritten] : [question];
   let chunks;
   try {
-    chunks = await kavi.search({ tenant: who.tenant, versionIds, query: question, topK: topK(env), threshold }, { env });
+    const lists = await Promise.all(queries.map((query) => kavi.search(
+      { tenant: who.tenant, versionIds, query, topK: k, threshold }, { env },
+    )));
+    chunks = mergeChunks(lists, k);
   } catch (error) {
     logToFile('⚠️ Kavi search failed', { tenant: who.tenant, error: error.message });
     return { ...base, refuse: true, reason: 'unavailable', versionIds };
   }
   chunks = chunks.filter((c) => Number(c.score) >= threshold);
   if (!chunks.length) {
-    return strict ? { ...base, refuse: true, reason: 'notInMaterials', versionIds } : { active: false };
+    return strict ? { ...base, refuse: true, reason: 'notInMaterials', versionIds, searchQuery: rewritten } : noMatch;
   }
 
   const citations = chunks.map((c) => ({ versionId: c.versionId, title: c.title, version: c.version, page: c.page }));
@@ -114,24 +204,26 @@ async function ground(who, question, { env, forceStrict = false }) {
     strict,
     versionIds: [...new Set(chunks.map((c) => c.versionId))],
     citations,
+    searchQuery: rewritten,
     context: buildContext(who.institution, chunks, strict),
   };
 }
 
 /** Audit + usage after a Kavi teacher's question was answered or refused. */
 function record(phone, grounding, question, answer) {
-  if (!grounding || !grounding.active || !grounding.tenant) return;
+  if (!grounding || !grounding.tenant || !(grounding.active || grounding.noMatch)) return;
   const event = grounding.refuse ? 'refusal' : 'answer';
   kavi.audit({
     tenant: grounding.tenant,
     phone: kavi.normalisePhone(phone) || null,
     event,
-    reason: grounding.refuse ? grounding.reason : undefined,
-    versionIds: grounding.versionIds || [],
+    // a non-strict institution's question its materials don't cover: answered as general guidance
+    reason: grounding.refuse ? grounding.reason : (grounding.noMatch ? 'general' : undefined),
+    versionIds: grounding.noMatch ? [] : (grounding.versionIds || []),
     question: String(question || '').slice(0, 2000),
     answer: String(answer || '').slice(0, 4000),
   });
   if (!grounding.refuse) kavi.usage(grounding.tenant);
 }
 
-module.exports = { contextFor, contextForTenant, record, buildContext };
+module.exports = { contextFor, contextForTenant, record, buildContext, searchQuery, mergeChunks, scriptLanguage };

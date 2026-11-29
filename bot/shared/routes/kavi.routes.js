@@ -2,11 +2,14 @@
 /**
  * Kavi routes, mounted at /api/kavi.
  *
- * POST /ask — the Kavi portal's test chat. Same retrieval and strict grounding
- * as WhatsApp: with `phone`, exactly what that teacher would get; without it,
- * the institution's whole published library (always strict).
+ * POST /ask — the Kavi portal's test chat. Same retrieval and grounding as
+ * WhatsApp: with `phone`, exactly what that teacher would get; without it,
+ * the institution's whole published library, with its own strict setting.
  * Body: { tenant, phone?, question, history?: [{role, content}], language? }
- * Reply: { decision: 'grounded'|'refused'|'normal', reason?, answer, citations }
+ * Reply: { decision: 'grounded'|'refused'|'general'|'normal', reason?, answer,
+ *          citations, language, searchQuery? }
+ *   general = strict off and the materials don't cover it: a normal answer,
+ *             marked as not from the materials. normal = number not linked.
  * /store/* — the document index in Rumi's own database (services/kavi/kavi-store).
  * The Kavi RAG service writes finished chunks here and searches them; only
  * Rumi holds the database credentials.
@@ -66,45 +69,57 @@ router.get('/store/page', async (req, res) => {
   try { return res.json({ rows: await store().page(req.query || {}) }); } catch (e) { return fail(res, e); }
 });
 
+const LANGUAGE_NAMES = { en: 'English', si: 'Sinhala', ta: 'Tamil', ur: 'Urdu' };
+
 router.post('/ask', async (req, res) => {
-  const { tenant, phone, question, history, language = 'en' } = req.body || {};
+  const { tenant, phone, question, history } = req.body || {};
   if (!tenant || !question || String(question).length > 2000) {
     return res.status(400).json({ error: 'tenant and question (≤ 2000 chars) are required' });
   }
   try {
     const KbRetrieval = require('../services/kavi/kb-retrieval.service');
     const KaviStrings = require('../services/kavi/kavi-strings');
+    // The question's own script wins (a Sinhala question gets a Sinhala reply).
+    const language = KbRetrieval.scriptLanguage(question) || String(req.body.language || 'en').split(/[-_]/)[0];
+    const turns = (Array.isArray(history) ? history : []).slice(-6)
+      .filter((m) => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
+      .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
     const grounding = phone
-      ? await KbRetrieval.contextFor(phone, question)
-      : await KbRetrieval.contextForTenant(tenant, question);
+      ? await KbRetrieval.contextFor(phone, question, { history: turns })
+      : await KbRetrieval.contextForTenant(tenant, question, { history: turns });
 
-    if (!grounding.active) {
-      return res.json({ decision: 'normal', answer: null, citations: [],
+    if (!grounding.active && !grounding.noMatch) {
+      return res.json({ decision: 'normal', answer: null, citations: [], language,
         note: 'This number is not linked to a Kavi institution; on WhatsApp it gets normal Rumi.' });
     }
     if (grounding.refuse) {
       const answer = KaviStrings.t(grounding.reason, language);
       KbRetrieval.record(phone, grounding, question, answer);
-      return res.json({ decision: 'refused', reason: grounding.reason, answer, citations: [] });
+      return res.json({ decision: 'refused', reason: grounding.reason, answer, citations: [], language,
+        searchQuery: grounding.searchQuery || null });
     }
 
     const { getClient, getDefaultModel } = require('../services/llm-client');
-    const turns = (Array.isArray(history) ? history : []).slice(-6)
-      .filter((m) => m && ['user', 'assistant'].includes(m.role) && typeof m.content === 'string')
-      .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+    const languageName = LANGUAGE_NAMES[language] || "the teacher's language";
+    const system = grounding.noMatch
+      ? `You are Rumi, a teaching assistant for teachers. Reply in clear, simple ${languageName}.`
+      : `You are Rumi, a teaching assistant. Reply in clear, simple ${languageName}.\n\n${grounding.context}`;
     const completion = await getClient().chat.completions.create({
       model: getDefaultModel(),
-      messages: [
-        { role: 'system', content: `You are Rumi, a teaching assistant. Reply in clear, simple ${language === 'en' ? 'English' : 'the teacher\'s language'}.\n\n${grounding.context}` },
-        ...turns,
-        { role: 'user', content: String(question) },
-      ],
+      messages: [{ role: 'system', content: system }, ...turns, { role: 'user', content: String(question) }],
       max_tokens: 800,
       temperature: 0.2,
     });
-    const answer = completion.choices?.[0]?.message?.content || '';
+    let answer = String(completion.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (grounding.noMatch) answer = `${answer}\n\n${KaviStrings.t('generalNote', language)}`;
     KbRetrieval.record(phone, grounding, question, answer);
-    return res.json({ decision: 'grounded', answer, citations: grounding.citations });
+    return res.json({
+      decision: grounding.noMatch ? 'general' : 'grounded',
+      answer,
+      citations: grounding.noMatch ? [] : grounding.citations,
+      language,
+      searchQuery: grounding.searchQuery || null,
+    });
   } catch (error) {
     logToFile('⚠️ Kavi ask failed', { error: error.message });
     return res.status(502).json({ error: 'Rumi could not answer right now' });

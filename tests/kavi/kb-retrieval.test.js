@@ -6,7 +6,7 @@
 jest.mock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
 
 const kavi = require('../../bot/shared/services/kavi/kavi-client.service');
-const { contextFor, record, buildContext } = require('../../bot/shared/services/kavi/kb-retrieval.service');
+const { contextFor, contextForTenant, record, buildContext, searchQuery, mergeChunks, scriptLanguage } = require('../../bot/shared/services/kavi/kb-retrieval.service');
 const { t } = require('../../bot/shared/services/kavi/kavi-strings');
 
 const ENV = {
@@ -92,7 +92,8 @@ describe('contextFor', () => {
       access: reply(200, { ...ACCESS, grounding: { strict: false, threshold: 0.5 } }),
       search: reply(200, { chunks: [] }),
     });
-    expect(await contextFor('94770000000', 'cricket?', { env: ENV })).toEqual({ active: false });
+    expect(await contextFor('94770000000', 'cricket?', { env: ENV }))
+      .toMatchObject({ active: false, noMatch: true, tenant: 'esoft-demo', strict: false });
   });
 
   it('refuses without searching when the teacher can read no versions (strict)', async () => {
@@ -174,5 +175,79 @@ describe('strings and context', () => {
     expect(block).toContain('[1] Science · v2 · p. 3 — Chapter 1 Plants');
     expect(block).toContain('[2] Science — Chapter 1 Plants');
     expect(block).toMatch(/general guidance/);
+  });
+});
+
+/** An llm-client stand-in returning `text` (or throwing). */
+function fakeLlm(text) {
+  const create = jest.fn(async () => {
+    if (text instanceof Error) throw text;
+    return { choices: [{ message: { content: text } }] };
+  });
+  return { create, provider: 'roar', getDefaultModel: () => 'm', getClient: () => ({ chat: { completions: { create } } }) };
+}
+
+describe('search query rewrite', () => {
+  const HISTORY = [
+    { role: 'system', content: 'You are Rumi' },
+    { role: 'user', content: 'Who is the plants mascot?' },
+    { role: 'assistant', content: 'Kiri, a gecko.' },
+  ];
+
+  it('skips the model for a first English question', async () => {
+    const llm = fakeLlm('x');
+    expect(await searchQuery('Who is the plants mascot?', [], { llm })).toBeNull();
+    expect(llm.create).not.toHaveBeenCalled();
+  });
+
+  it('resolves a follow-up from the conversation, ignoring the system prompt', async () => {
+    const llm = fakeLlm('<think>hmm</think>\nWhat colour is Kiri the gecko mascot?');
+    expect(await searchQuery('What colour is it?', HISTORY, { llm })).toBe('What colour is Kiri the gecko mascot?');
+    const sent = llm.create.mock.calls[0][0].messages[1].content;
+    expect(sent).toContain('Teacher: Who is the plants mascot?');
+    expect(sent).not.toContain('You are Rumi');
+    expect(llm.create.mock.calls[0][0].chat_template_kwargs).toEqual({ enable_thinking: false });
+  });
+
+  it('translates a Sinhala question even with no history, and survives a model failure', async () => {
+    expect(await searchQuery('ශාක ඒකකයේ සුරතලා කවුද?', [], { llm: fakeLlm('Who is the plants unit mascot?') }))
+      .toBe('Who is the plants unit mascot?');
+    expect(await searchQuery('ශාක ඒකකයේ සුරතලා කවුද?', [], { llm: fakeLlm(new Error('down')) })).toBeNull();
+  });
+
+  it('searches both the question and the rewrite and keeps the best score per chunk', async () => {
+    const calls = mockFetch({ search: reply(200, { chunks: [CHUNK] }) });
+    const g = await contextFor('94770000000', 'What colour is it?', { env: ENV, history: HISTORY, llm: fakeLlm('Kiri gecko colour') });
+    expect(g).toMatchObject({ refuse: false, searchQuery: 'Kiri gecko colour' });
+    const queries = calls.filter((c) => c.url.endsWith('/search')).map((c) => JSON.parse(c.opts.body).query);
+    expect(queries).toEqual(['What colour is it?', 'Kiri gecko colour']);
+    expect(mergeChunks([[CHUNK], [{ ...CHUNK, score: 0.9 }], [{ ...CHUNK, page: 4, score: 0.6 }]], 5).map((c) => c.score))
+      .toEqual([0.9, 0.6]);
+  });
+
+  it('detects Sinhala and Tamil script', () => {
+    expect(scriptLanguage('ශාක ඒකකය')).toBe('si');
+    expect(scriptLanguage('தாவர அலகு')).toBe('ta');
+    expect(scriptLanguage('plants')).toBeNull();
+  });
+});
+
+describe('contextForTenant (portal test chat)', () => {
+  it("follows the institution's strict setting", async () => {
+    mockFetch({
+      access: reply(200, { ...ACCESS, grounding: { strict: false, threshold: 0.5 } }),
+      search: reply(200, { chunks: [] }),
+    });
+    expect(await contextForTenant('esoft-demo', 'cricket?', { env: ENV })).toMatchObject({ noMatch: true, strict: false });
+    mockFetch({ search: reply(200, { chunks: [] }) });
+    expect(await contextForTenant('esoft-demo', 'cricket?', { env: ENV })).toMatchObject({ refuse: true, reason: 'notInMaterials' });
+  });
+
+  it('audits a general answer without counting versions', async () => {
+    const calls = mockFetch();
+    record(null, { active: false, noMatch: true, tenant: 'esoft-demo', versionIds: ['101'] }, 'q', 'a');
+    await new Promise((r) => setImmediate(r));
+    const audit = calls.find((c) => c.url.includes('/api/rumi/audit'));
+    expect(JSON.parse(audit.opts.body)).toMatchObject({ event: 'answer', reason: 'general', versionIds: [] });
   });
 });

@@ -1081,12 +1081,13 @@ async function handleVoiceMessage(message, from, user = null) {
 
     // Kavi: ground in the organization's approved materials, or refuse.
     const kaviPhone = user?.phone_number || from;
-    const grounding = await KbRetrieval.contextFor(kaviPhone, transcription).catch((error) => {
+    const kaviHistory = user ? await OpenAIService.getConversationHistory(user.id).catch(() => []) : [];
+    const grounding = await KbRetrieval.contextFor(kaviPhone, transcription, { history: kaviHistory }).catch((error) => {
       logToFile('⚠️ Kavi grounding failed', { error: error.message });
       return { active: false };
     });
 
-    const aiResponse = grounding.active && grounding.refuse
+    let aiResponse = grounding.active && grounding.refuse
       ? KaviStrings.t(grounding.reason, detectedLanguage)
       : await OpenAIService.getResponseWithFormat(
         transcription,
@@ -1096,6 +1097,7 @@ async function handleVoiceMessage(message, from, user = null) {
         firstName, // firstName: for personalization
         grounding.active ? grounding.context : null // Kavi materials
       );
+    if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', detectedLanguage)}`;
     KbRetrieval.record(kaviPhone, grounding, transcription, aiResponse);
     logToFile('AI response generated (format-aware)', {
       response: aiResponse,
