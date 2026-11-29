@@ -114,6 +114,25 @@ function mergeChunks(lists, k) {
   return [...best.values()].sort((a, b) => Number(b.score) - Number(a.score)).slice(0, k);
 }
 
+// "Session 9", "Week 06", "Mission 4", "Stage 2"... Embeddings barely tell numbers apart, so a
+// question that names one also searches the documents whose title names the same thing.
+const NUMBERED = /\b(session|week|mission|stage|act|lesson|unit|chapter|module|term|grade)s?\s*(?:no\.?\s*|#\s*)?0*(\d{1,3})\b/gi;
+
+/** The numbered items a text names, as "session:9". */
+function numberedRefs(text) {
+  const refs = new Set();
+  for (const m of String(text || '').matchAll(NUMBERED)) refs.add(`${m[1].toLowerCase()}:${Number(m[2])}`);
+  return refs;
+}
+
+/** Version ids whose title names a numbered item the question names (none when that is every version). */
+function titledVersions(versions, texts) {
+  const wanted = new Set(texts.flatMap((t) => [...numberedRefs(t)]));
+  if (!wanted.size) return [];
+  const hits = versions.filter((v) => [...numberedRefs(v.title)].some((r) => wanted.has(r))).map((v) => v.versionId);
+  return hits.length < versions.length ? hits : [];
+}
+
 function label(chunk) {
   return [chunk.title || 'Untitled', chunk.version ? `v${chunk.version}` : null, chunk.page ? `p. ${chunk.page}` : null]
     .filter(Boolean).join(' · ');
@@ -188,11 +207,22 @@ async function ground(who, question, { env, forceStrict = false, history, llm })
       { tenant: who.tenant, versionIds, query, topK: k, threshold }, { env },
     )));
     chunks = mergeChunks(lists, k);
+    const titled = titledVersions(who.versions || [], queries);
+    if (titled.length) {
+      // The named documents' best passages go first, even a little under the threshold:
+      // their title already says they are what the question is about.
+      const own = mergeChunks(await Promise.all(queries.map((query) => kavi.search(
+        { tenant: who.tenant, versionIds: titled, query, topK: 3, threshold: threshold * 0.8 }, { env },
+      ))), 3).filter((c) => Number(c.score) >= threshold * 0.8);
+      const ownKeys = new Set(own.map((c) => `${c.versionId}|${String(c.content || '').slice(0, 200)}`));
+      const rest = chunks.filter((c) => !ownKeys.has(`${c.versionId}|${String(c.content || '').slice(0, 200)}`));
+      chunks = [...own.map((c) => ({ ...c, titled: true })), ...rest].slice(0, Math.max(k, own.length + 2));
+    }
   } catch (error) {
     logToFile('⚠️ Kavi search failed', { tenant: who.tenant, error: error.message });
     return { ...base, refuse: true, reason: 'unavailable', versionIds };
   }
-  chunks = chunks.filter((c) => Number(c.score) >= threshold);
+  chunks = chunks.filter((c) => c.titled || Number(c.score) >= threshold);
   if (!chunks.length) {
     return strict ? { ...base, refuse: true, reason: 'notInMaterials', versionIds, searchQuery: rewritten } : noMatch;
   }
@@ -226,4 +256,4 @@ function record(phone, grounding, question, answer) {
   if (!grounding.refuse) kavi.usage(grounding.tenant);
 }
 
-module.exports = { contextFor, contextForTenant, record, buildContext, searchQuery, mergeChunks, scriptLanguage };
+module.exports = { contextFor, contextForTenant, record, buildContext, searchQuery, mergeChunks, scriptLanguage, numberedRefs, titledVersions };

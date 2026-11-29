@@ -6,7 +6,7 @@
 jest.mock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
 
 const kavi = require('../../bot/shared/services/kavi/kavi-client.service');
-const { contextFor, contextForTenant, record, buildContext, searchQuery, mergeChunks, scriptLanguage } = require('../../bot/shared/services/kavi/kb-retrieval.service');
+const { contextFor, contextForTenant, record, buildContext, searchQuery, mergeChunks, scriptLanguage, numberedRefs, titledVersions } = require('../../bot/shared/services/kavi/kb-retrieval.service');
 const { t } = require('../../bot/shared/services/kavi/kavi-strings');
 
 const ENV = {
@@ -249,5 +249,53 @@ describe('contextForTenant (portal test chat)', () => {
     await new Promise((r) => setImmediate(r));
     const audit = calls.find((c) => c.url.includes('/api/rumi/audit'));
     expect(JSON.parse(audit.opts.body)).toMatchObject({ event: 'answer', reason: 'general', versionIds: [] });
+  });
+});
+
+describe('numbered references (Session 9, Week 06...)', () => {
+  const VERSIONS = [
+    { versionId: 1, title: 'Session 8 - Three seats to Jezero' },
+    { versionId: 2, title: 'Session 9 - 100 tickets to Mars' },
+    { versionId: 3, title: 'MeuLabs teaching deck - Week 09 - Animation' },
+    { versionId: 4, title: 'Course overview' },
+  ];
+
+  it('reads numbered items, ignoring leading zeros', () => {
+    expect([...numberedRefs('What do I use for Session 9 and week 09? Mission #4, sessions 12')])
+      .toEqual(['session:9', 'week:9', 'mission:4', 'session:12']);
+    expect(numberedRefs('a session about 9 rockets').size).toBe(0);
+  });
+
+  it('picks only the documents whose title names the same item', () => {
+    expect(titledVersions(VERSIONS, ['Which worksheet for Session 9?'])).toEqual([2]);
+    expect(titledVersions(VERSIONS, ['the Week 9 deck'])).toEqual([3]);
+    expect(titledVersions(VERSIONS, ['What is a rover?'])).toEqual([]);
+  });
+
+  it('puts the named document first, even a little under the threshold', async () => {
+    const session8 = { ...CHUNK, content: 'Session 8 crew selection', versionId: '1', title: VERSIONS[0].title, score: 0.62 };
+    const session9 = { ...CHUNK, content: 'Session 9 uses the Week 09 deck', versionId: '2', title: VERSIONS[1].title, score: 0.44 };
+    const calls = [];
+    global.fetch = jest.fn(async (url, opts = {}) => {
+      calls.push({ url: String(url), body: opts.body ? JSON.parse(opts.body) : null });
+      if (String(url).includes('/api/rumi/access/')) return reply(200, { ...ACCESS, versions: VERSIONS });
+      if (String(url).endsWith('/search')) {
+        const only9 = JSON.parse(opts.body).versionIds.length === 1;
+        return reply(200, { chunks: only9 ? [session9] : [session8] });
+      }
+      return reply(200, { ok: true });
+    });
+    const g = await contextFor('94770000000', 'Which worksheet do I use for Session 9?', { env: ENV });
+    expect(g.refuse).toBe(false);
+    expect(g.citations.map((c) => c.title)).toEqual([VERSIONS[1].title, VERSIONS[0].title]);
+    const searches = calls.filter((c) => c.url.endsWith('/search')).map((c) => c.body.versionIds);
+    expect(searches).toContainEqual([2]);
+  });
+
+  it('does not let a named document through far under the threshold', async () => {
+    const weak = { ...CHUNK, versionId: '2', title: VERSIONS[1].title, score: 0.2 };
+    mockFetch({ access: reply(200, { ...ACCESS, versions: VERSIONS }), search: reply(200, { chunks: [weak] }) });
+    const g = await contextFor('94770000000', 'Session 9: who won the World Cup?', { env: ENV });
+    expect(g).toMatchObject({ refuse: true, reason: 'notInMaterials' });
   });
 });
