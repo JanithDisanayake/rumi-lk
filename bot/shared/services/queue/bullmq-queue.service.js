@@ -41,6 +41,14 @@ const QUEUE_NAMES = {
 // visibility). extendJobTimeout renews it for anything longer.
 const DEFAULT_LOCK_MS = 30 * 60 * 1000;
 
+// How long (seconds) an idle getNextJob blocks on Redis before returning empty.
+// A new job wakes the block at once, so this costs no pickup latency: it only sets
+// how often an IDLE worker re-asks Redis. BullMQ's default (5s) across three queues
+// is enough idle traffic to exhaust a request-metered Redis (e.g. a free Upstash
+// plan) within days, so the default here is longer. Override with
+// BULLMQ_DRAIN_DELAY_S.
+const DRAIN_DELAY_S = Math.max(1, parseInt(process.env.BULLMQ_DRAIN_DELAY_S || '30', 10) || 30);
+
 class BullMQQueueService {
   constructor() {
     this.redisUrl = process.env.REDIS_URL;
@@ -97,6 +105,7 @@ class BullMQQueueService {
     this._workers[key] = new Worker(QUEUE_NAMES[key], null, {
       connection: this._conn(),
       lockDuration: DEFAULT_LOCK_MS,
+      drainDelay: DRAIN_DELAY_S,
       autorun: false, // we never call run(); we pull manually via getNextJob
     });
     return this._workers[key];

@@ -7,10 +7,12 @@
 
 let registry;          // queueName → [{ id, name, data, opts }]
 let moveToCompleted, extendLock, moveToFailed, getJobCounts, redisSet;
+let workerOpts;      // queueName → options the driver built its Worker with
 
 function load() {
   jest.resetModules();
   registry = new Map();
+  workerOpts = new Map();
   moveToCompleted = jest.fn().mockResolvedValue();
   extendLock = jest.fn().mockResolvedValue();
   moveToFailed = jest.fn().mockResolvedValue();
@@ -30,7 +32,7 @@ function load() {
     async getJobCounts(...args) { return getJobCounts(...args); }
   }
   class Worker {
-    constructor(name) { this.name = name; }
+    constructor(name, processor, opts) { this.name = name; workerOpts.set(name, opts); }
     async getNextJob() {
       const q = jobsFor(this.name);
       if (q.length === 0) return undefined;
@@ -52,7 +54,7 @@ function load() {
   return require('../../bot/shared/services/queue/bullmq-queue.service');
 }
 
-afterEach(() => { jest.resetModules(); delete process.env.REDIS_URL; });
+afterEach(() => { jest.resetModules(); delete process.env.REDIS_URL; delete process.env.BULLMQ_DRAIN_DELAY_S; });
 
 describe('BullMQ driver — producers', () => {
   it('queueCoachingJob enqueues a v1.0 envelope on the main queue with a stable jobId', async () => {
@@ -141,5 +143,20 @@ describe('BullMQ driver — metrics + cancel', () => {
     await q.cancelByGroupId('quiz9', ['quiz_report', 'quiz_expire']);
     expect(redisSet).toHaveBeenCalledWith('sqs:cancel:quiz_report:quiz9', '1', 3600);
     expect(redisSet).toHaveBeenCalledWith('sqs:cancel:quiz_expire:quiz9', '1', 3600);
+  });
+});
+
+describe('BullMQ driver — idle Redis traffic', () => {
+  it('an idle pull blocks 30s by default, not BullMQ\'s 5s, so a request-metered Redis is not drained by polling', async () => {
+    const q = load();
+    await q.receiveJobs();
+    expect(workerOpts.get('rumi-main')).toMatchObject({ drainDelay: 30, autorun: false });
+  });
+
+  it('BULLMQ_DRAIN_DELAY_S overrides the idle block', async () => {
+    process.env.BULLMQ_DRAIN_DELAY_S = '10';
+    const q = load();
+    await q.receiveQuizJobs();
+    expect(workerOpts.get('rumi-quiz')).toMatchObject({ drainDelay: 10 });
   });
 });
