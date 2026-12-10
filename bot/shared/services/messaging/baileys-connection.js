@@ -40,11 +40,13 @@ const { logToFile } = require('../../utils/logger');
 const AUTH_SUBDIR = 'baileys';
 
 /**
- * BAILEYS_AUTH_STORE=redis keeps the session in Redis (see baileys-redis-auth.js)
- * instead of a folder — for hosts whose disk does not survive a redeploy.
+ * BAILEYS_AUTH_STORE=redis or =postgres keeps the session there (see
+ * baileys-redis-auth.js) instead of in a folder — for hosts whose disk does not
+ * survive a redeploy. Returns the store's name, or null for the folder.
  */
-function useRedisStore() {
-  return String(process.env.BAILEYS_AUTH_STORE || '').toLowerCase() === 'redis';
+function hostedStore() {
+  const store = String(process.env.BAILEYS_AUTH_STORE || '').toLowerCase();
+  return ['redis', 'postgres'].includes(store) ? store : null;
 }
 
 /**
@@ -58,7 +60,7 @@ function setPairing(status, qr = null) {
   pairing.updatedAt = new Date().toISOString();
 }
 function getPairingState() {
-  return { ...pairing, store: useRedisStore() ? 'redis' : 'file' };
+  return { ...pairing, store: hostedStore() || 'file' };
 }
 
 // The repo root, four levels up from bot/shared/services/messaging.
@@ -322,16 +324,16 @@ async function connect(opts = {}) {
     makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason,
   } = baileysLib;
   const qrcodeTerminal = require('qrcode-terminal');
-  const redisStore = useRedisStore();
-  const redisAuth = redisStore ? require('./baileys-redis-auth') : null;
+  const hosted = hostedStore();
+  const hostedAuth = hosted ? require('./baileys-redis-auth') : null;
 
   setPairing('connecting');
 
   // Claim the session BEFORE touching it. Throws (rather than corrupting a
-  // live session) if another instance already holds it. With the Redis store a
+  // live session) if another instance already holds it. With a hosted store a
   // new instance waits for the old one to let go (a rolling deploy overlaps).
-  if (redisStore) {
-    await redisAuth.acquireLock({
+  if (hosted) {
+    await hostedAuth.acquireLock({
       log: (msg, meta) => logToFile(msg, meta),
       onLost: () => {
         // Someone else took the session: stop using it rather than fight over it.
@@ -349,15 +351,15 @@ async function connect(opts = {}) {
   // creds existed means the session was invalidated server-side, and re-pairing
   // needs a human with the phone. Captured before useMultiFileAuthState(), which
   // creates the directory.
-  const hadCredentials = redisStore
-    ? await redisAuth.hasCredentials()
+  const hadCredentials = hosted
+    ? await hostedAuth.hasCredentials()
     : fs.existsSync(path.join(authDir(), 'creds.json'));
 
-  const { state, saveCreds } = redisStore
-    ? await redisAuth.useRedisAuthState(baileysLib)
+  const { state, saveCreds } = hosted
+    ? await hostedAuth.useRedisAuthState(baileysLib)
     : await useMultiFileAuthState(authDir());
   const { version, isLatest } = await fetchLatestBaileysVersion();
-  logToFile('Baileys: connecting', { version, isLatest, store: redisStore ? 'redis' : 'file', authDir: redisStore ? null : authDir() });
+  logToFile('Baileys: connecting', { version, isLatest, store: hosted || 'file', authDir: hosted ? null : authDir() });
 
   const socketConfig = {
     auth: state,
@@ -438,7 +440,7 @@ async function connect(opts = {}) {
         }
 
         setPairing('waiting_for_scan', qr);
-        if (!redisStore) qrcodeTerminal.generate(qr, { small: true });
+        if (!hosted) qrcodeTerminal.generate(qr, { small: true });
         logToFile('📱 Baileys: scan this QR code with WhatsApp (Linked Devices) to pair', {});
         if (opts.onQr) opts.onQr(qr);
         events.emit('qr', qr);
@@ -551,16 +553,16 @@ async function close({ flushMs = 500, pendingTimeoutMs = 2000 } = {}) {
   // instant this resolves cannot begin writing the auth folder while our final
   // Signal-state writes are still landing.
   releaseInstanceLock();
-  if (useRedisStore()) await require('./baileys-redis-auth').releaseLock();
+  if (hostedStore()) await require('./baileys-redis-auth').releaseLock();
 }
 
 /**
- * Forget the stored WhatsApp session and start a fresh pairing (Redis store only).
+ * Forget the stored WhatsApp session and start a fresh pairing (hosted stores only).
  * For when the session was invalidated or logged out: the next QR is a new login.
  */
 async function resetSession() {
-  if (!useRedisStore()) throw new Error('resetSession is only available with BAILEYS_AUTH_STORE=redis');
-  const redisAuth = require('./baileys-redis-auth');
+  if (!hostedStore()) throw new Error('resetSession is only available with BAILEYS_AUTH_STORE=redis or postgres');
+  const hostedAuth = require('./baileys-redis-auth');
   const pending = socketPromise;
   socketPromise = null;
   if (pending) {
@@ -570,7 +572,7 @@ async function resetSession() {
       sock.end(undefined);
     } catch { /* never opened — nothing to close */ }
   }
-  await redisAuth.clearSession();
+  await hostedAuth.clearSession();
   connectionState.connected = false;
   setPairing('connecting');
   logToFile('Baileys: session cleared — starting a fresh pairing', {});
@@ -592,7 +594,7 @@ module.exports = {
   isConnected,
   close,
   authDir,
-  useRedisStore,
+  hostedStore,
   getPairingState,
   resetSession,
   events,

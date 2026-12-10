@@ -57,6 +57,7 @@ const os = require('os');
 const REPLICA_ID = process.env.RAILWAY_REPLICA_ID || 'local';
 const WORKER_ID = `sqs-worker-${os.hostname()}-${process.pid}-${REPLICA_ID}`;
 const CONCURRENCY_PER_WORKER = parseInt(process.env.SQS_WORKER_CONCURRENCY || '3');
+const QUEUE_ERROR_WAIT_MS = 5000; // the queue refused or is unreachable: don't hammer it
 const POLL_INTERVAL_MS = parseInt(process.env.SQS_POLL_INTERVAL || '100'); // Short poll between batches
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = parseInt(process.env.GRACEFUL_SHUTDOWN_TIMEOUT || '30000');
 
@@ -199,6 +200,7 @@ class SQSCoachingWorker {
         workerId: this.workerId,
         error: error.message
       });
+      await this.sleep(QUEUE_ERROR_WAIT_MS);
     }
   }
 

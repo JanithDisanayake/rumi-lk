@@ -10,7 +10,7 @@
  *
  * The page refreshes itself (a QR code is replaced about every 20 seconds). When
  * the session was invalidated or logged out it offers a button to forget the old
- * session and pair again (Redis session store only).
+ * session and pair again (hosted session stores only).
  *
  * Whoever has the token can link their own WhatsApp to this bot, so treat it like
  * a password and unset PAIRING_TOKEN once the number is paired.
@@ -59,7 +59,7 @@ const MESSAGES = {
 function page({ state, key, svg }) {
   const needsReset = state.status === 'invalidated' || state.status === 'logged_out';
   const refresh = state.status === 'connected' ? '' : '<meta http-equiv="refresh" content="4">';
-  const reset = needsReset && state.store === 'redis'
+  const reset = needsReset && state.store !== 'file'
     ? `<form method="post" action="/pairing/reset?key=${encodeURIComponent(key)}"><button>Forget the old session and pair again</button></form>`
     : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${refresh}<meta name="robots" content="noindex"><title>Pair WhatsApp</title>

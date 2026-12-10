@@ -2013,7 +2013,7 @@ const PERSISTENT_CONNECTION_DRIVERS = {
       const connection = require('./shared/services/messaging/baileys-connection');
       connection.events.on('close', ({ loggedOut }) => {
         if (!loggedOut) return;
-        if (connection.useRedisStore()) {
+        if (connection.hostedStore()) {
           // Hosted: exiting just restarts into the same dead session, in a loop, and takes
           // the /pairing page (where the reset button is) down with it. Stay up instead.
           logToFile('🔒 WhatsApp session is logged out — open /pairing to reset it and scan a new code', {});

@@ -94,6 +94,57 @@ describe('redis lock', () => {
   });
 });
 
+describe('when the session store cannot be reached', () => {
+  afterEach(() => redisAuth._resetLockForTests());
+
+  test('keeps trying and connects once it answers, instead of leaving WhatsApp off', async () => {
+    const redis = fakeRedis();
+    const set = redis.set;
+    let failures = 3;
+    redis.set = async (...args) => { if (failures > 0) { failures -= 1; throw new Error('ERR max requests limit exceeded'); } return set(...args); };
+    const log = jest.fn();
+    await redisAuth.acquireLock({ redis, log, waitMs: 1, retryMs: 5 });
+    expect(log).toHaveBeenCalledTimes(3);
+    expect(redis._strings.get(redisAuth.LOCK_KEY)).toBe(redisAuth.INSTANCE_ID);
+  });
+});
+
+describe('BAILEYS_AUTH_STORE=postgres', () => {
+  const { createStore } = require('../../bot/shared/services/messaging/baileys-postgres-store');
+  const connection = require('../../bot/shared/services/messaging/baileys-connection');
+  const pool = (answer) => ({ query: jest.fn(async (sql, params) => (sql.includes('CREATE TABLE') ? {} : answer(sql, params))) });
+
+  test('is a hosted store, like redis; anything else is the folder', () => {
+    const saved = process.env.BAILEYS_AUTH_STORE;
+    const names = ['postgres', 'Redis', '', 'other'].map((v) => { process.env.BAILEYS_AUTH_STORE = v; return connection.hostedStore(); });
+    if (saved === undefined) delete process.env.BAILEYS_AUTH_STORE; else process.env.BAILEYS_AUTH_STORE = saved;
+    expect(names).toEqual(['postgres', 'redis', null, null]);
+  });
+
+  test('returns values in the order asked, null for missing ones', async () => {
+    const store = createStore(pool(() => ({ rows: [{ field: 'b', value: '2' }, { field: 'a', value: '1' }] })));
+    expect(await store.hmget('s', 'a', 'x', 'b')).toEqual(['1', null, '2']);
+  });
+
+  test('creates its tables once, and again after a failed first try', async () => {
+    const p = pool(() => ({ rows: [], rowCount: 1 }));
+    p.query.mockRejectedValueOnce(new Error('down'));
+    const store = createStore(p);
+    await expect(store.hset('s', 'a', '1')).rejects.toThrow('down');
+    await store.hset('s', 'a', '1');
+    await store.hset('s', 'a', '2');
+    expect(p.query.mock.calls.filter(([sql]) => sql.includes('CREATE TABLE'))).toHaveLength(2);
+  });
+
+  test('uses the lock the store provides', async () => {
+    const lock = { claim: jest.fn(async () => true), renew: jest.fn(), release: jest.fn(async () => {}) };
+    await redisAuth.acquireLock({ redis: { lock } });
+    await redisAuth.releaseLock({ lock });
+    expect(lock.claim.mock.calls[0].slice(0, 2)).toEqual([redisAuth.LOCK_KEY, redisAuth.INSTANCE_ID]);
+    expect(lock.release).toHaveBeenCalledWith(redisAuth.LOCK_KEY, redisAuth.INSTANCE_ID);
+  });
+});
+
 describe('/pairing routes', () => {
   const routesPath = path.resolve(__dirname, '../../bot/shared/services/messaging/pairing-routes.js');
   let saved;

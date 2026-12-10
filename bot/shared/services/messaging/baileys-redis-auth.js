@@ -1,6 +1,8 @@
 'use strict';
 /**
- * Redis-backed Baileys session, for hosts with no persistent disk (BAILEYS_AUTH_STORE=redis).
+ * Hosted Baileys session, for hosts with no persistent disk: in Redis
+ * (BAILEYS_AUTH_STORE=redis) or in Postgres (=postgres, baileys-postgres-store.js,
+ * which offers the same hash commands).
  *
  * The default store is a folder (`useMultiFileAuthState`), which a container
  * redeploy wipes — and wiping it means a new QR scan every release. This keeps
@@ -26,11 +28,15 @@ const LOCK_TTL_MS = 45000;
 const LOCK_RENEW_MS = 15000;
 const LOCK_POLL_MS = 3000;
 const LOCK_WAIT_MS = 180000;
+const STORE_RETRY_MS = 30000;
 
 let client = null;
 
-/** The shared ioredis connection (created on first use). */
+/** The shared store: ioredis, or the Postgres one with the same commands (created on first use). */
 function getRedis() {
+  if (!client && String(process.env.BAILEYS_AUTH_STORE || '').toLowerCase() === 'postgres') {
+    client = require('./baileys-postgres-store').createStore();
+  }
   if (!client) {
     const Redis = require('ioredis');
     if (!process.env.REDIS_URL) throw new Error('BAILEYS_AUTH_STORE=redis needs REDIS_URL');
@@ -111,23 +117,43 @@ let lockHeld = false;
 const RENEW_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
 const RELEASE_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
+/** The lock commands: the store's own, or these on Redis. */
+function lockOf(redis) {
+  return redis.lock || {
+    claim: async (name, holder, ttlMs) => (await redis.set(name, holder, 'PX', ttlMs, 'NX')) === 'OK',
+    renew: async (name, holder, ttlMs) => Number(await redis.eval(RENEW_SCRIPT, 1, name, holder, String(ttlMs))) === 1,
+    release: (name, holder) => redis.eval(RELEASE_SCRIPT, 1, name, holder),
+  };
+}
+
 /**
  * Claim the session, waiting for another instance to let go of it (up to
  * `waitMs`). The lock expires on its own if its holder dies without releasing.
+ * While the store itself cannot be reached it keeps trying: giving up would leave
+ * the bot running but off WhatsApp until someone restarts it.
  *
  * @param {object} [opts]
  * @param {(msg: string, meta?: object) => void} [opts.log]
  * @param {() => void} [opts.onLost] called if a renewal finds the lock gone
  * @throws {Error} when it could not be claimed in time
  */
-async function acquireLock({ redis = getRedis(), log = () => {}, onLost = () => {}, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS } = {}) {
+async function acquireLock({ redis = getRedis(), log = () => {}, onLost = () => {}, waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, retryMs = STORE_RETRY_MS } = {}) {
   if (lockHeld) return;
-  const deadline = Date.now() + waitMs;
+  const lock = lockOf(redis);
+  let deadline = Date.now() + waitMs;
   let announced = false;
 
   for (;;) {
-    const got = await redis.set(LOCK_KEY, INSTANCE_ID, 'PX', LOCK_TTL_MS, 'NX');
-    if (got === 'OK') break;
+    let got;
+    try {
+      got = await lock.claim(LOCK_KEY, INSTANCE_ID, LOCK_TTL_MS);
+    } catch (error) {
+      log('❌ Baileys: the WhatsApp session store cannot be reached — WhatsApp is offline until it can (will retry)', { error: error.message });
+      await new Promise((resolve) => setTimeout(resolve, retryMs));
+      deadline = Date.now() + waitMs;
+      continue;
+    }
+    if (got) break;
     if (!announced) {
       announced = true;
       log('Baileys: another instance holds the WhatsApp session — waiting for it to let go', { waitSeconds: Math.round(waitMs / 1000) });
@@ -141,8 +167,7 @@ async function acquireLock({ redis = getRedis(), log = () => {}, onLost = () => 
   lockHeld = true;
   renewTimer = setInterval(async () => {
     try {
-      const renewed = await redis.eval(RENEW_SCRIPT, 1, LOCK_KEY, INSTANCE_ID, String(LOCK_TTL_MS));
-      if (Number(renewed) !== 1) {
+      if (!(await lock.renew(LOCK_KEY, INSTANCE_ID, LOCK_TTL_MS))) {
         lockHeld = false;
         clearInterval(renewTimer);
         renewTimer = null;
@@ -161,7 +186,7 @@ async function releaseLock(redis = getRedis()) {
   if (!lockHeld) return;
   lockHeld = false;
   try {
-    await redis.eval(RELEASE_SCRIPT, 1, LOCK_KEY, INSTANCE_ID);
+    await lockOf(redis).release(LOCK_KEY, INSTANCE_ID);
   } catch { /* it expires by itself */ }
 }
 
