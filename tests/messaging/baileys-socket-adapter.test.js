@@ -299,7 +299,7 @@ describe('attach()', () => {
     jest.doMock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
     jest.doMock('../../bot/shared/storage/r2', () => ({ downloadFromR2: jest.fn(), extractKeyFromUrl: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-connection', () => ({
-      getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
+      events: new (require('events'))(), getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
     }));
     jest.doMock('../../bot/shared/services/messaging/baileys-channel.service', () => ({
       _cacheIncomingMedia: jest.fn(),
@@ -326,13 +326,40 @@ describe('attach()', () => {
     expect(typeof res.status).toBe('function');
   });
 
+  it('hears messages on the new socket after a reconnect, and after a first connect that failed', async () => {
+    for (const first of ['opened', 'logged out']) {
+      jest.resetModules();
+      const events = new (require('events'))();
+      const [sock, next] = [mockSock(), mockSock()];
+      jest.doMock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
+      jest.doMock('../../bot/shared/storage/r2', () => ({ downloadFromR2: jest.fn(), extractKeyFromUrl: jest.fn() }));
+      jest.doMock('../../bot/shared/services/messaging/baileys-connection', () => ({
+        events,
+        getSocket: jest.fn(async () => { if (first === 'logged out') throw new Error(first); events.emit('open', sock); return sock; }),
+        isConnected: jest.fn(), authDir: jest.fn(),
+      }));
+      jest.doMock('../../bot/shared/services/messaging/baileys-channel.service', () => ({ _cacheIncomingMedia: jest.fn() }));
+      jest.doMock('../../bot/shared/services/messaging/baileys-lib', () => ({ loadBaileys: jest.fn().mockResolvedValue({ downloadMediaMessage: jest.fn() }) }));
+      const adapter = require('../../bot/shared/services/messaging/inbound/baileys-socket.adapter');
+      const dispatch = jest.fn().mockResolvedValue(undefined);
+
+      await adapter.attach(dispatch).catch(() => {});
+      expect(sock.ev.on).toHaveBeenCalledTimes(first === 'opened' ? 1 : 0); // never twice on one socket
+      events.emit('open', next);
+      await next.handlers['messages.upsert']({
+        messages: [{ key: { remoteJid: '94770000000@s.whatsapp.net', id: 'again', fromMe: false }, messageTimestamp: 1, message: { conversation: 'still there?' } }],
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('skips messages that map to null (e.g. group chat) without calling dispatch', async () => {
     jest.resetModules();
     const sock = mockSock();
     jest.doMock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
     jest.doMock('../../bot/shared/storage/r2', () => ({ downloadFromR2: jest.fn(), extractKeyFromUrl: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-connection', () => ({
-      getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
+      events: new (require('events'))(), getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
     }));
     jest.doMock('../../bot/shared/services/messaging/baileys-channel.service', () => ({ _cacheIncomingMedia: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-lib', () => ({ loadBaileys: jest.fn().mockResolvedValue({ downloadMediaMessage: jest.fn() }) }));
@@ -354,7 +381,7 @@ describe('attach()', () => {
     jest.doMock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
     jest.doMock('../../bot/shared/storage/r2', () => ({ downloadFromR2: jest.fn(), extractKeyFromUrl: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-connection', () => ({
-      getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
+      events: new (require('events'))(), getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
     }));
     jest.doMock('../../bot/shared/services/messaging/baileys-channel.service', () => ({ _cacheIncomingMedia: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-lib', () => ({ loadBaileys: jest.fn().mockResolvedValue({ downloadMediaMessage: jest.fn() }) }));
@@ -387,7 +414,7 @@ describe('attach()', () => {
     jest.doMock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
     jest.doMock('../../bot/shared/storage/r2', () => ({ downloadFromR2: jest.fn(), extractKeyFromUrl: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-connection', () => ({
-      getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
+      events: new (require('events'))(), getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
     }));
     jest.doMock('../../bot/shared/services/messaging/baileys-channel.service', () => ({ _cacheIncomingMedia: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-lib', () => ({ loadBaileys: jest.fn().mockResolvedValue({ downloadMediaMessage: jest.fn() }) }));
@@ -422,7 +449,7 @@ describe('attach()', () => {
     jest.doMock('../../bot/shared/utils/logger', () => ({ logToFile: jest.fn() }));
     jest.doMock('../../bot/shared/storage/r2', () => ({ downloadFromR2: jest.fn(), extractKeyFromUrl: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-connection', () => ({
-      getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
+      events: new (require('events'))(), getSocket: jest.fn().mockResolvedValue(sock), isConnected: jest.fn(), authDir: jest.fn(),
     }));
     jest.doMock('../../bot/shared/services/messaging/baileys-channel.service', () => ({ _cacheIncomingMedia: jest.fn() }));
     jest.doMock('../../bot/shared/services/messaging/baileys-lib', () => ({ loadBaileys: jest.fn().mockResolvedValue({ downloadMediaMessage: jest.fn() }) }));

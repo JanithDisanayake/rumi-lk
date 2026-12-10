@@ -471,12 +471,26 @@ function buildSyntheticResponse() {
 }
 
 /**
+ * Listens on every socket that opens, not just the first: a reconnect or a new
+ * pairing makes a new socket, and without this the bot would look connected but
+ * never see another message.
+ *
  * @param {(req: object, res: object) => Promise<void>} dispatch  handleWebhookPost from whatsapp-bot.js
  */
 async function attach(dispatch) {
   const { downloadMediaMessage } = await require('../baileys-lib').loadBaileys();
-  const sock = await connection.getSocket();
+  const listening = new WeakSet();
+  const listen = (sock) => {
+    if (listening.has(sock)) return;
+    listening.add(sock);
+    listenForMessages(sock, dispatch, downloadMediaMessage);
+  };
+  // Before getSocket(): if that fails (logged out), a later pairing is still heard.
+  connection.events.on('open', listen);
+  listen(await connection.getSocket());
+}
 
+function listenForMessages(sock, dispatch, downloadMediaMessage) {
   sock.ev.on('messages.upsert', async ({ messages }) => {
     for (const waMessage of messages) {
       try {

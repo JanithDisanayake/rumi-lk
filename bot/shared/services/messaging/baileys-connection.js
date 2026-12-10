@@ -450,7 +450,7 @@ async function connect(opts = {}) {
         connectionState.connected = true;
         setPairing('connected');
         logToFile('✅ Baileys: connected', {});
-        events.emit('open');
+        events.emit('open', sock);
         if (!settled) { settled = true; resolve(sock); }
       }
 

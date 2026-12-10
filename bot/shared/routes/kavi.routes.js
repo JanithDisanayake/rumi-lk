@@ -20,6 +20,10 @@
  *   POST /store/search  { collection, tenant, versionIds, embedding, k }
  *   GET  /store/stats   → { chunks }
  *   GET  /store/page?collection=&offset=&limit=  → { rows }
+ * /whatsapp — the linked-device (WhatsApp Web) connection, for the portal's Settings
+ * page. For testing: real deployments use the WhatsApp Cloud API, where this is `off`.
+ *   GET  /whatsapp        → { status, updatedAt, canReset, qrSvg } (qrSvg only while waiting for a scan)
+ *   POST /whatsapp/reset  → forget a session WhatsApp has ended, and offer a new code
  *
  * Everything requires x-api-key = KAVI_SERVICE_KEY (refused when the key is unset).
  * Mounted before the app's global JSON parser: chunk batches carry embeddings,
@@ -69,6 +73,41 @@ router.get('/store/stats', async (req, res) => {
 });
 router.get('/store/page', async (req, res) => {
   try { return res.json({ rows: await store().page(req.query || {}) }); } catch (e) { return fail(res, e); }
+});
+
+function linkedDevice() {
+  const { resolveChannelDriver } = require('../config/feature-availability');
+  return resolveChannelDriver() === 'baileys' ? require('../services/messaging/baileys-connection') : null;
+}
+// Only a session that is already dead: a reset must never cut off a working number.
+const canReset = (state) => state.store !== 'file' && ['invalidated', 'logged_out'].includes(state.status);
+
+router.get('/whatsapp', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const connection = linkedDevice();
+  if (!connection) return res.json({ status: 'off', updatedAt: null, canReset: false, qrSvg: null });
+  try {
+    const state = connection.getPairingState();
+    const qrSvg = state.status === 'waiting_for_scan' && state.qr
+      ? require('../services/messaging/pairing-routes').qrToSvg(state.qr) : null;
+    return res.json({ status: state.status, updatedAt: state.updatedAt, canReset: canReset(state), qrSvg });
+  } catch (error) {
+    logToFile('⚠️ WhatsApp pairing state failed', { error: error.message });
+    return res.status(500).json({ error: 'the QR code could not be drawn' });
+  }
+});
+router.post('/whatsapp/reset', async (req, res) => {
+  const connection = linkedDevice();
+  if (!connection || !canReset(connection.getPairingState())) {
+    return res.status(409).json({ error: 'there is no ended WhatsApp session to reset' });
+  }
+  try {
+    await connection.resetSession();
+    return res.json({ ok: true });
+  } catch (error) {
+    logToFile('⚠️ WhatsApp session reset failed', { error: error.message });
+    return res.status(502).json({ error: 'the old session could not be removed' });
+  }
 });
 
 const LANGUAGE_NAMES = { en: 'English', si: 'Sinhala', ta: 'Tamil', ur: 'Urdu' };
