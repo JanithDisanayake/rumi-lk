@@ -21,7 +21,9 @@
  * Strict organizations refuse when nothing clears the threshold; others answer
  * normally then. Search is always limited to the tenant and the version ids
  * the portal returned for this teacher — the portal decides what is
- * published, current and in the teacher's scope.
+ * published, current and in the teacher's scope. Shared curriculum files
+ * assigned to the institution come as a second list with their own tenant
+ * (access `library`); each list is searched on its own and the results merged.
  *
  * @module services/kavi/kb-retrieval
  */
@@ -176,6 +178,21 @@ function titledVersions(versions, texts) {
   return hits.length < versions.length ? hits : [];
 }
 
+/** What this teacher may search: one { tenant, versions } per tenant, none of them empty. */
+function sourcesOf(who) {
+  return [{ tenant: who.tenant, versions: who.versions }, who.library]
+    .filter((s) => s && s.tenant && Array.isArray(s.versions) && s.versions.length);
+}
+
+/** Every query against every source, each search limited to that source's tenant and versions (`only`: these ids). */
+async function searchAll(sources, queries, { topK: k, threshold, only }, { env }) {
+  const searches = sources.flatMap(({ tenant, versions }) => {
+    const versionIds = versions.map((v) => v.versionId).filter((id) => !only || only.includes(id));
+    return versionIds.length ? queries.map((query) => ({ tenant, versionIds, query, topK: k, threshold })) : [];
+  });
+  return mergeChunks(await Promise.all(searches.map((s) => kavi.search(s, { env }))), k);
+}
+
 function label(chunk) {
   return [chunk.title || 'Untitled', chunk.version ? `v${chunk.version}` : null, chunk.page ? `p. ${chunk.page}` : null]
     .filter(Boolean).join(' · ');
@@ -241,7 +258,9 @@ async function groundChecked(who, question, { env, forceStrict = false, history,
 
   const strict = forceStrict || (who.grounding ? who.grounding.strict !== false : true);
   const threshold = Number(who.grounding && who.grounding.threshold) || 0;
-  const versionIds = (who.versions || []).map((v) => v.versionId);
+  const sources = sourcesOf(who);
+  const versions = sources.flatMap((s) => s.versions);
+  const versionIds = versions.map((v) => v.versionId);
   // Not strict and nothing usable: answer as normal Rumi (noMatch tells the
   // caller why, so it can label the answer "not from your materials").
   const noMatch = { ...base, active: false, noMatch: true, strict: false, versionIds };
@@ -254,17 +273,12 @@ async function groundChecked(who, question, { env, forceStrict = false, history,
   const queries = rewritten ? [question, rewritten] : [question];
   let chunks;
   try {
-    const lists = await Promise.all(queries.map((query) => kavi.search(
-      { tenant: who.tenant, versionIds, query, topK: k, threshold }, { env },
-    )));
-    chunks = mergeChunks(lists, k);
-    const titled = titledVersions(who.versions || [], queries);
+    chunks = await searchAll(sources, queries, { topK: k, threshold }, { env });
+    const titled = titledVersions(versions, queries);
     if (titled.length) {
       // The named documents' best passages go first, even a little under the threshold:
       // their title already says they are what the question is about.
-      const own = mergeChunks(await Promise.all(queries.map((query) => kavi.search(
-        { tenant: who.tenant, versionIds: titled, query, topK: 3, threshold: threshold * 0.8 }, { env },
-      ))), 3).filter((c) => Number(c.score) >= threshold * 0.8);
+      const own = (await searchAll(sources, queries, { topK: 3, threshold: threshold * 0.8, only: titled }, { env })).filter((c) => Number(c.score) >= threshold * 0.8);
       const ownKeys = new Set(own.map((c) => `${c.versionId}|${String(c.content || '').slice(0, 200)}`));
       const rest = chunks.filter((c) => !ownKeys.has(`${c.versionId}|${String(c.content || '').slice(0, 200)}`));
       chunks = [...own.map((c) => ({ ...c, titled: true })), ...rest].slice(0, Math.max(k, own.length + 2));

@@ -12,16 +12,24 @@
  * Every search is restricted to one tenant AND a list of version ids — no
  * tenant or no versions means no results, never "everything".
  *
+ * The embedding (HNSW) index covers all tenants and is filtered afterwards, so
+ * beside a large tenant a small one's search can come back short or empty.
+ * Searches over up to EXACT_LIMIT chunks therefore compare every allowed chunk;
+ * larger ones use the index with pgvector's iterative scan (0.8+), which keeps
+ * going until enough allowed chunks are found.
+ *
  * @module services/kavi/kavi-store
  */
 
 const TABLE = 'rag_chunks';
 const DIMENSIONS = 1536; // text-embedding-3-small
+const EXACT_LIMIT = 20000;
 const TENANT = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const COLUMNS = ['tenant', 'version_id', 'resource_id', 'title', 'version', 'page', 'chapter', 'chunk_index', 'source'];
 
 let pool = null;
 let ready = null;
+let iterative = null; // whether this pgvector has iterative scans (0.8+)
 
 function db() {
   if (!pool) {
@@ -101,15 +109,56 @@ async function search({ collection, tenant, versionIds, embedding, k = 5 }) {
   const versions = (versionIds || []).map(String);
   if (!TENANT.test(String(tenant || '')) || !versions.length) return [];
   await ensure();
-  const q = vectorLiteral(embedding);
-  const r = await db().query(
-    `SELECT id, content, title, version, version_id, page, chapter, 1 - (embedding <=> $1::vector) AS score
-       FROM ${TABLE}
-      WHERE collection = $2 AND tenant = $3 AND version_id = ANY($4::text[])
-      ORDER BY embedding <=> $1::vector LIMIT $5`,
-    [q, String(collection || ''), tenant, versions, Math.min(Math.max(toInt(k) || 5, 1), 20)],
-  );
+  const params = [vectorLiteral(embedding), String(collection || ''), tenant, versions, Math.min(Math.max(toInt(k) || 5, 1), 20)];
+  const r = (await isLarge(params.slice(1, 4))) ? await indexedSearch(params) : await exactSearch(params);
   return r.rows.map((x) => ({ ...x, score: Number(x.score) }));
+}
+
+/** More than EXACT_LIMIT allowed chunks, and a pgvector whose index can be trusted with a filter. */
+async function isLarge(filter) {
+  if (iterative === null) {
+    const { rows } = await db().query("SELECT extversion FROM pg_extension WHERE extname = 'vector'");
+    const [major, minor] = String((rows[0] && rows[0].extversion) || '0.0').split('.').map(Number);
+    iterative = major > 0 || minor >= 8;
+  }
+  if (!iterative) return false;
+  const { rows } = await db().query(
+    `SELECT count(*)::int AS allowed FROM (SELECT 1 FROM ${TABLE}
+      WHERE collection = $1 AND tenant = $2 AND version_id = ANY($3::text[]) LIMIT ${EXACT_LIMIT + 1}) t`, filter);
+  return Boolean(rows[0]) && rows[0].allowed > EXACT_LIMIT;
+}
+
+/** Compare every allowed chunk: MATERIALIZED applies the filter first, so the embedding index is not used. */
+function exactSearch(params) {
+  return db().query(
+    `WITH allowed AS MATERIALIZED (
+       SELECT id, embedding <=> $1::vector AS distance FROM ${TABLE}
+        WHERE collection = $2 AND tenant = $3 AND version_id = ANY($4::text[])),
+     nearest AS MATERIALIZED (SELECT id, distance FROM allowed ORDER BY distance LIMIT $5)
+     SELECT c.id, c.content, c.title, c.version, c.version_id, c.page, c.chapter, 1 - n.distance AS score
+       FROM nearest n JOIN ${TABLE} c ON c.id = n.id ORDER BY n.distance`, params);
+}
+
+async function indexedSearch(params) {
+  const client = await db().connect();
+  let failed;
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL hnsw.iterative_scan = strict_order');
+    await client.query('SET LOCAL hnsw.ef_search = 100');
+    const r = await client.query(
+      `SELECT id, content, title, version, version_id, page, chapter, 1 - (embedding <=> $1::vector) AS score
+         FROM ${TABLE}
+        WHERE collection = $2 AND tenant = $3 AND version_id = ANY($4::text[])
+        ORDER BY embedding <=> $1::vector LIMIT $5`, params);
+    await client.query('COMMIT');
+    return r;
+  } catch (error) {
+    failed = error;
+    throw error;
+  } finally {
+    client.release(failed); // a failed connection is closed, not reused mid-transaction
+  }
 }
 
 /** Row count (for the RAG service's health check). */
@@ -131,6 +180,6 @@ async function page({ collection, offset = 0, limit = 200 }) {
 }
 
 /** Test helper. */
-function _setPool(p) { pool = p; ready = null; }
+function _setPool(p) { pool = p; ready = null; iterative = null; }
 
 module.exports = { upsert, deleteVersion, search, count, page, TABLE, DIMENSIONS, _setPool };

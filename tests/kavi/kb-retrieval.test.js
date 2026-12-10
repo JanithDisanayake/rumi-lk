@@ -402,3 +402,58 @@ describe('AI usage and the conversation, reported with the audit (Roar AI charge
     expect(body.answer).toHaveLength(6000);
   });
 });
+
+describe('shared curriculum files (access `library`)', () => {
+  const LIBRARY = { tenant: 'main-library', versions: [{ versionId: 900, title: 'Grade 6 Geometry', version: 1 }, { versionId: 901, title: 'Grade 7 Geometry', version: 1 }] };
+  const MAIN = { ...CHUNK, content: 'A triangle has three sides.', title: 'Grade 6 Geometry', version: 1, versionId: '900', page: 8, score: 0.9 };
+  /** A RAG service that, like the real one, only knows each tenant's own chunks. */
+  function portalAndRag(access, stored = { 'esoft-demo': [CHUNK], 'main-library': [MAIN] }) {
+    const searches = [];
+    global.fetch = jest.fn(async (url, opts = {}) => {
+      if (String(url).includes('/api/rumi/access/')) return reply(200, access);
+      if (!String(url).endsWith('/search')) return reply(200, { ok: true });
+      const b = JSON.parse(opts.body);
+      searches.push(b);
+      const chunks = stored[b.tenant];
+      if (chunks instanceof Error) throw chunks;
+      return reply(200, { chunks: (chunks || []).filter((c) => b.versionIds.map(String).includes(c.versionId)) });
+    });
+    return searches;
+  }
+
+  it('searches each tenant only for its own versions and merges by score', async () => {
+    const searches = portalAndRag({ ...ACCESS, library: LIBRARY });
+    const g = await contextFor('94770000000', 'What is a triangle?', { env: ENV });
+    expect(searches.map((s) => [s.tenant, s.versionIds])).toEqual([['esoft-demo', [101]], ['main-library', [900, 901]]]);
+    expect(g).toMatchObject({ refuse: false, tenant: 'esoft-demo', versionIds: ['900', '101'] });
+    expect(g.context).toContain('Grade 6 Geometry · v1 · p. 8');
+  });
+
+  it('answers an institution that has only shared files', async () => {
+    const searches = portalAndRag({ ...ACCESS, versions: [], library: LIBRARY });
+    expect(await contextFor('94770000000', 'What is a triangle?', { env: ENV })).toMatchObject({ refuse: false, versionIds: ['900'] });
+    expect(searches.map((s) => s.tenant)).toEqual(['main-library']);
+  });
+
+  it('applies to the portal test chat too', async () => {
+    portalAndRag({ ...ACCESS, versions: [], library: LIBRARY });
+    expect(await contextForTenant('esoft-demo', 'What is a triangle?', { env: ENV })).toMatchObject({ refuse: false, versionIds: ['900'] });
+  });
+
+  it.each([[undefined], [null], [{ tenant: 'main-library', versions: [] }]])('never searches shared files when none are assigned (%j)', async (library) => {
+    const searches = portalAndRag({ ...ACCESS, library });
+    await contextFor('94770000000', 'What is a triangle?', { env: ENV });
+    expect(searches.map((s) => s.tenant)).toEqual(['esoft-demo']);
+  });
+
+  it('finds a shared file by the number its title names, in its own tenant only', async () => {
+    const searches = portalAndRag({ ...ACCESS, library: LIBRARY });
+    await contextFor('94770000000', 'Grade 6 triangles', { env: ENV });
+    expect(searches.filter((s) => s.topK === 3).map((s) => [s.tenant, s.versionIds])).toEqual([['main-library', [900]]]);
+  });
+
+  it('refuses when either search fails, rather than answering from half the materials', async () => {
+    portalAndRag({ ...ACCESS, library: LIBRARY }, { 'esoft-demo': [CHUNK], 'main-library': new Error('timeout') });
+    expect(await contextFor('94770000000', 'q', { env: ENV })).toMatchObject({ refuse: true, reason: 'unavailable' });
+  });
+});

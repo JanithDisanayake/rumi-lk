@@ -56,7 +56,9 @@ async function call(url, { method = 'GET', body, timeoutMs = TIMEOUT_MS, env = p
  * What this phone number may read.
  * @returns {Promise<{linked: boolean, unavailable?: boolean, tenant?: string, institution?: string,
  *   active?: boolean, grounding?: {strict: boolean, threshold: number}, overQuota?: boolean,
- *   versions?: Array<{versionId: number|string, title: string, version: number}>}>}
+ *   versions?: Array<{versionId: number|string, title: string, version: number}>,
+ *   library?: {tenant: string, versions: Array<{versionId: number|string, title: string, version: number}>}}>}
+ *   library = shared curriculum files assigned to the institution, indexed under their own tenant
  */
 async function access(phone, { env = process.env, now = Date.now() } = {}) {
   const key = normalisePhone(phone);

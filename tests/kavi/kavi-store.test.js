@@ -43,15 +43,36 @@ describe('kavi-store', () => {
   });
 
   it('always filters search by tenant and version ids, and returns nothing without them', async () => {
-    const pool = fakePool((sql) => (sql.includes('ORDER BY embedding') ? { rows: [{ id: 'a', score: '0.71' }] } : { rows: [] }));
+    const pool = fakePool((sql) => (sql.includes('ORDER BY distance') ? { rows: [{ id: 'a', score: '0.71' }] } : { rows: [] }));
     store._setPool(pool);
     expect(await store.search({ collection: 'c', tenant: 'esoft', versionIds: [], embedding: vec() })).toEqual([]);
     expect(await store.search({ collection: 'c', tenant: '../x', versionIds: [1], embedding: vec() })).toEqual([]);
     const rows = await store.search({ collection: 'c', tenant: 'esoft', versionIds: [1, 2], embedding: vec(), k: 99 });
     expect(rows).toEqual([{ id: 'a', score: 0.71 }]);
-    const q = pool.calls.find((c) => c.sql.includes('ORDER BY embedding'));
+    const q = pool.calls.find((c) => c.sql.includes('ORDER BY distance'));
     expect(q.sql).toMatch(/tenant = \$3 AND version_id = ANY\(\$4::text\[\]\)/);
     expect(q.params.slice(1)).toEqual(['c', 'esoft', ['1', '2'], 20]);
+  });
+
+  // A filtered HNSW scan can miss a small tenant beside a large one: see the module header.
+  it.each([
+    ['0.8.1', 20001, true], ['0.8.1', 20000, false], ['0.7.4', 20001, false],
+  ])('pgvector %s with %i allowed chunks: uses the index = %s, with the same filter', async (extversion, allowed, indexed) => {
+    const pool = fakePool((sql) => {
+      if (sql.includes('pg_extension')) return { rows: [{ extversion }] };
+      if (sql.includes('AS allowed FROM')) return { rows: [{ allowed }] };
+      return { rows: sql.includes('AS score') ? [{ id: 'a', score: '0.5' }] : [] };
+    });
+    const release = jest.fn();
+    pool.connect = jest.fn(async () => ({ query: pool.query, release }));
+    store._setPool(pool);
+    expect(await store.search({ collection: 'c', tenant: 'esoft', versionIds: [1], embedding: vec() })).toEqual([{ id: 'a', score: 0.5 }]);
+    expect(pool.calls.some((c) => c.sql.includes('hnsw.iterative_scan'))).toBe(indexed);
+    expect(release).toHaveBeenCalledTimes(indexed ? 1 : 0);
+    const q = pool.calls.find((c) => c.sql.includes('AS score'));
+    expect(q.sql.includes('MATERIALIZED')).toBe(!indexed);
+    expect(q.sql).toMatch(/tenant = \$3 AND version_id = ANY\(\$4::text\[\]\)/);
+    expect(q.params.slice(1, 4)).toEqual(['c', 'esoft', ['1']]);
   });
 
   it('deletes only the named tenant version', async () => {
