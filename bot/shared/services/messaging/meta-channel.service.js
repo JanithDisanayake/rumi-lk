@@ -21,6 +21,7 @@ const FormData = require('form-data');
 const fs = require('fs');
 const { WHATSAPP_TOKEN, PHONE_NUMBER_ID } = require('../../utils/constants');
 const { logToFile } = require('../../utils/logger');
+const { whatsappBold } = require('../../utils/text-format');
 const { downloadFromR2, extractKeyFromUrl } = require('../../storage/r2');
 
 // Prefer ASSET_BASE_URL; fall back to legacy ASSETS_BASE_URL. Empty when
@@ -55,7 +56,7 @@ class WhatsAppService {
   static async sendMessage(to, message) {
     try {
       // Remove emotion tags from text messages (they're only for voice)
-      const cleanMessage = this._removeEmotionTags(message);
+      const cleanMessage = whatsappBold(this._removeEmotionTags(message));
 
       const response = await fetch(
         `${GRAPH_API_BASE}/${PHONE_NUMBER_ID}/messages`,
@@ -107,7 +108,7 @@ class WhatsAppService {
    */
   static async sendTextReturningId(to, message, opts = {}) {
     try {
-      const cleanMessage = this._removeEmotionTags(message);
+      const cleanMessage = whatsappBold(this._removeEmotionTags(message));
       const payload = {
         messaging_product: 'whatsapp',
         to,

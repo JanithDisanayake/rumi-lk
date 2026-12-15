@@ -34,6 +34,16 @@ function stripEmphasis(s) {
 }
 
 /**
+ * Markdown bold (`**word**`, which LLMs write unprompted) as WhatsApp bold
+ * (`*word*`). Sent as it is, WhatsApp bolds the word but leaves an asterisk on
+ * each side. `2**3` is left alone.
+ */
+function whatsappBold(s) {
+  if (typeof s !== 'string') return s;
+  return s.replace(/(?<![\w*])\*{2,3}(?=[^\s*])([^\n]*?[^\s*])\*{2,3}(?![\w*])/g, '*$1*');
+}
+
+/**
  * Read the class a child typed into the join form.
  *
  * The column is free text and one class of children writes it a dozen ways:
@@ -194,4 +204,4 @@ function markLines(text, mark) {
     .join('\n');
 }
 
-module.exports = { stripEmphasis, classLabel, classHeading, normaliseClasses, gradeText, markLines };
+module.exports = { whatsappBold, stripEmphasis, classLabel, classHeading, normaliseClasses, gradeText, markLines };

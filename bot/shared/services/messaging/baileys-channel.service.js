@@ -33,6 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const { logToFile } = require('../../utils/logger');
+const { whatsappBold } = require('../../utils/text-format');
 const { downloadFromR2, extractKeyFromUrl } = require('../../storage/r2');
 const connection = require('./baileys-connection');
 const pendingOptions = require('./pending-options');
@@ -329,7 +330,7 @@ async function sendFlow(to, options = {}) {
 
 async function sendMessage(to, message) {
   try {
-    const cleanMessage = IMPLEMENTATIONS._removeEmotionTags(message);
+    const cleanMessage = whatsappBold(IMPLEMENTATIONS._removeEmotionTags(message));
     const sock = await getSock();
     await sock.sendMessage(toJid(to), { text: cleanMessage });
     logToFile('✅ Baileys message sent', { to });
@@ -450,7 +451,7 @@ async function sendAudioFromUrl(to, audioUrl) {
 
 async function sendTextReturningId(to, message, opts = {}) {
   try {
-    const cleanMessage = IMPLEMENTATIONS._removeEmotionTags(message);
+    const cleanMessage = whatsappBold(IMPLEMENTATIONS._removeEmotionTags(message));
     const sock = await getSock();
 
     // Meta quotes by bare message ID. Baileys wants a message object, so build
