@@ -116,11 +116,12 @@ function lockPath() {
  * and falls back to a stub if it cannot be loaded — a missing logger must never
  * be the reason pairing fails.
  *
+ * @param {string} [level] lowest level to print; everything is discarded without pino
  * @returns {object}
  */
-function quietBaileysLogger() {
+function quietBaileysLogger(level = 'silent') {
   try {
-    return require('pino')({ level: 'silent' });
+    return require('pino')({ level });
   } catch {
     const noop = () => {};
     const stub = {
@@ -394,6 +395,10 @@ async function connect(opts = {}) {
   // with "Cannot read properties of undefined (reading 'child')" while every
   // other service reported healthy.
   if (process.env.RUMI_CLI === '1') socketConfig.logger = quietBaileysLogger();
+  // On a server too, only warnings and errors: at info level Baileys prints the
+  // linked phone's chat-history payloads into the log. Rumi logs its own
+  // connection events, so nothing needed for support is lost.
+  else socketConfig.logger = quietBaileysLogger('warn');
 
   const sock = trackSentMessages(makeWASocket(socketConfig));
 

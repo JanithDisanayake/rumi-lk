@@ -149,7 +149,7 @@ describe('baileys-connection', () => {
     }
   });
 
-  it('does not hand Baileys an undefined logger — it would overwrite their default', async () => {
+  it('gives Baileys a real logger on a server, at warn level so chat history stays out of the log', async () => {
     // The bug: `logger: isCli ? quiet : undefined`. Baileys merges config over
     // its defaults, so an explicit undefined replaced its default logger and the
     // next `logger.child()` call threw "Cannot read properties of undefined".
@@ -158,13 +158,17 @@ describe('baileys-connection', () => {
     // since the source read as though it were a no-op.
     jest.resetModules();
     delete process.env.RUMI_CLI;
+    const pino = jest.fn(() => ({ child: () => ({}) }));
+    jest.doMock('pino', () => pino, { virtual: true });
     const { makeWASocket, sockEventHandlers } = mockBaileysPackage();
     const conn = require('../../bot/shared/services/messaging/baileys-connection');
 
     await connectAndOpen(conn, sockEventHandlers);
 
     const config = makeWASocket.mock.calls[0][0];
-    expect(Object.prototype.hasOwnProperty.call(config, 'logger')).toBe(false);
+    expect(typeof config.logger.child).toBe('function');
+    expect(pino).toHaveBeenCalledWith({ level: 'warn' });
+    jest.dontMock('pino');
   });
 
   it('gives Baileys a silent logger when an interactive command is driving', async () => {
