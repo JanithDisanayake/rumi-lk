@@ -194,7 +194,7 @@ function lessonQuizEnabled() {
 }
 
 async function handleTextMessage(message, from, messageBody, user = null) {
-  logToFile(`Processing TEXT message: ${messageBody}`);
+  logToFile('Processing TEXT message', { textLength: String(messageBody || '').length });
 
   // Start continuous typing indicator immediately
   const typingController = WhatsAppService.startContinuousTypingIndicator(from, message.id);

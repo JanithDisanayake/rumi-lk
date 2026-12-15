@@ -18,6 +18,7 @@
 const pino = require('pino');
 const { Writable } = require('stream');
 const https = require('https');
+const { cleanData, pinoHooks } = require('./log-privacy');
 
 // Determine if we're in development (local) or production
 const isDev = process.env.NODE_ENV !== 'production' && !process.env.RAILWAY_ENVIRONMENT;
@@ -273,6 +274,7 @@ if (isDev) {
         ignore: 'pid,hostname',
       },
     },
+    hooks: pinoHooks, // keys, phone numbers and what people wrote never reach a log
     formatters: {
       level: (label) => ({ level: label }),
     },
@@ -286,6 +288,7 @@ if (isDev) {
   // Production: JSON to custom stream (stdout + Axiom HTTP)
   logger = pino({
     level: process.env.LOG_LEVEL || (process.env.RUMI_CLI === '1' ? 'warn' : 'info'),
+    hooks: pinoHooks, // keys, phone numbers and what people wrote never reach a log
     formatters: {
       level: (label) => ({ level: label }),
     },
@@ -316,7 +319,7 @@ function generateCorrelationId() {
  * @returns {Object} Child logger instance
  */
 function createRequestLogger(context) {
-  return logger.child(context);
+  return logger.child(cleanData(context));
 }
 
 // ============================================================

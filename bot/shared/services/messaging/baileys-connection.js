@@ -121,7 +121,7 @@ function lockPath() {
  */
 function quietBaileysLogger(level = 'silent') {
   try {
-    return require('pino')({ level });
+    return require('pino')({ level, hooks: require('../../utils/log-privacy').pinoHooks });
   } catch {
     const noop = () => {};
     const stub = {

@@ -580,7 +580,7 @@ async function storeLessonPlan(userId, topic, type, gammaUrl, pdfUrl = null, con
       throw error;
     }
 
-    console.log(`✅ Lesson plan stored: ${topic}${pdfUrl ? ' (with PDF URL)' : ''}`);
+    console.log(`✅ Lesson plan stored${pdfUrl ? ' (with PDF URL)' : ''}`);
     return data;
   } catch (error) {
     console.error('Error in storeLessonPlan:', error);

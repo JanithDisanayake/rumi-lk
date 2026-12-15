@@ -167,7 +167,8 @@ describe('baileys-connection', () => {
 
     const config = makeWASocket.mock.calls[0][0];
     expect(typeof config.logger.child).toBe('function');
-    expect(pino).toHaveBeenCalledWith({ level: 'warn' });
+    // The hook takes phone numbers and keys out of what Baileys does print.
+    expect(pino).toHaveBeenCalledWith({ level: 'warn', hooks: { logMethod: expect.any(Function) } });
     jest.dontMock('pino');
   });
 

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { getCurrentCorrelationId } = require('./structured-logger');
+const { cleanData, cleanMessage } = require('./log-privacy');
 
 // The console's live feed. Off for `rumi` commands (their output is a
 // conversation with a person, and no console is watching), and switchable off
@@ -39,6 +40,10 @@ function logToFile(message, data = null) {
       enrichedData = { correlationId };
     }
   }
+
+  // The file below is written directly, not through the structured logger.
+  message = cleanMessage(message);
+  enrichedData = cleanData(enrichedData);
 
   // For local file: still write detailed format
   let fileMessage = `[${timestamp}] ${message}`;
