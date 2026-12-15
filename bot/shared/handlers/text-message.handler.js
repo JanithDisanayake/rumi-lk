@@ -6,7 +6,7 @@ const FeatureRegistrationService = require('../services/feature-registration.ser
 const ContextService = require('../services/context.service'); // Phase 2: Conditional Feature Context
 const KbRetrieval = require('../services/kavi/kb-retrieval.service'); // Kavi: org-grounded answers
 const KaviStrings = require('../services/kavi/kavi-strings');
-const { canMakeDocuments, writeInChatNote, IN_CHAT_MAX_TOKENS } = require('../services/document-generation.service');
+const { canMakeDocuments, writeInChatNote, planWriter, IN_CHAT_MAX_TOKENS } = require('../services/document-generation.service');
 const redisService = require('../services/cache/railway-redis.service');
 const redis = redisService.redis; // Get Redis instance
 const CoachingService = require('../services/coaching-orchestrator.service');
@@ -2454,7 +2454,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
       responseLanguage, // outputLanguage: use user's preferred language
       firstName, // firstName: for personalization
       featureContext, // Phase 2: Feature context for past work references (+ Kavi materials)
-      { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls), ...(instruction ? { maxTokens: IN_CHAT_MAX_TOKENS } : {}) } // Kavi: the institution's chat model, if chosen
+      { chat: KbRetrieval.chatFor(grounding) || (instruction ? planWriter(messageBody) : null), onCompletion: KbRetrieval.collect(kaviCalls), ...(instruction ? { maxTokens: IN_CHAT_MAX_TOKENS } : {}) } // Kavi: the institution's chat model, if chosen
     );
   if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', responseLanguage)}`;
   logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName, kavi: grounding.active ? (grounding.refuse ? grounding.reason : 'grounded') : (grounding.noMatch ? 'general' : undefined) });

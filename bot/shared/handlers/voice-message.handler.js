@@ -4,7 +4,7 @@ const WhatsAppService = require('../services/whatsapp.service');
 const OpenAIService = require('../services/openai.service');
 const KbRetrieval = require('../services/kavi/kb-retrieval.service'); // Kavi: org-grounded answers
 const KaviStrings = require('../services/kavi/kavi-strings');
-const { canMakeDocuments, writeInChatNote, IN_CHAT_MAX_TOKENS } = require('../services/document-generation.service');
+const { canMakeDocuments, writeInChatNote, planWriter, IN_CHAT_MAX_TOKENS } = require('../services/document-generation.service');
 const AudioService = require('../services/audio.service');
 const ContentService = require('../services/content.service');
 const FeatureRegistrationService = require('../services/feature-registration.service');
@@ -1104,7 +1104,7 @@ async function handleVoiceMessage(message, from, user = null) {
           grounding.active ? grounding.context : null, // Kavi materials
           writeInChat ? writeInChatNote(intent.type, transcription) : null,
         ].filter(Boolean).join('\n\n') || null,
-        { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls), ...(writeInChat ? { maxTokens: IN_CHAT_MAX_TOKENS } : {}) } // Kavi: the institution's chat model, if chosen
+        { chat: KbRetrieval.chatFor(grounding) || (writeInChat ? planWriter(transcription) : null), onCompletion: KbRetrieval.collect(kaviCalls), ...(writeInChat ? { maxTokens: IN_CHAT_MAX_TOKENS } : {}) } // Kavi: the institution's chat model, if chosen
       );
     if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', detectedLanguage)}`;
     KbRetrieval.record(kaviPhone, grounding, transcription, aiResponse, { calls: kaviCalls, channel: 'voice' });

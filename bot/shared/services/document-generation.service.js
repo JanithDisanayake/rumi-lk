@@ -43,4 +43,22 @@ function writeInChatNote(type, request) {
   return [note, SCHOOL_LANGUAGE[scriptLanguage(request)]].filter(Boolean).join('\n\n');
 }
 
-module.exports = { canMakeDocuments, writeInChatNote, IN_CHAT_MAX_TOKENS };
+/** Room for a plan when the model's thinking counts towards the limit. */
+const PLAN_MODEL_MAX_TOKENS = 4000;
+
+/**
+ * The model that writes Sinhala and Tamil plans (LLM_PLAN_MODEL), or null to use
+ * the usual one: not set, another language, or not reachable on this provider.
+ * If it fails, the usual model writes the plan.
+ * @param {string} request - The teacher's message
+ * @returns {{client: object, model: string, fallback: true, maxTokens: number}|null}
+ */
+function planWriter(request, env = process.env) {
+  const id = String(env.LLM_PLAN_MODEL || '').trim();
+  if (!id || !SCHOOL_LANGUAGE[scriptLanguage(request)]) return null;
+  const llm = require('./llm-client');
+  const resolved = llm.resolveChosenModel({ id, provider: llm.getProviderInfo().provider === 'roar' ? 'roar' : '' });
+  return resolved && { ...resolved, fallback: true, maxTokens: PLAN_MODEL_MAX_TOKENS };
+}
+
+module.exports = { canMakeDocuments, writeInChatNote, planWriter, IN_CHAT_MAX_TOKENS };

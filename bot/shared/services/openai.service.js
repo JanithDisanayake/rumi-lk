@@ -5,6 +5,9 @@ const { getTtsProvider } = require('../config/tts-voices');
 const { getConversationHistory: getDbConversationHistory } = require('../database/bot-helpers');
 const { getClient } = require('./llm-client');
 
+/** How long a chosen model with a fallback may take before Rumi's own model answers. */
+const CHOSEN_MODEL_TIMEOUT_MS = 60000;
+
 /**
  * OpenAI Service
  * Handles all LLM interactions (chat, intent detection, topic extraction)
@@ -675,28 +678,47 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
       const isRTL = RTL_LANGUAGES.includes(language);
       const voiceMaxTokens = isRTL ? 400 : 250;
 
-      const chosen = options && options.chat;
-      const requested = chosen ? chosen.model : 'gpt-4.1-mini';
+      // A chosen model marked `fallback` hands over to Rumi's own when it fails or writes nothing.
+      let chosen = options && options.chat;
+      let requested;
       const report = (extra) => {
         if (typeof (options && options.onCompletion) !== 'function') return;
         try { options.onCompletion({ requested, chosen: Boolean(chosen), messages, ...extra }); } catch (_) { /* reporting never breaks a reply */ }
       };
-      const startedAt = Date.now();
-      let completion;
-      try {
-        completion = await (chosen ? chosen.client : this.openai).chat.completions.create({
+      const ask = async () => {
+        requested = chosen ? chosen.model : 'gpt-4.1-mini';
+        const request = {
           model: requested,
           messages: messages,
-          max_tokens: (options && options.maxTokens) || (format === 'voice' ? voiceMaxTokens : 500),
+          max_tokens: (chosen && chosen.maxTokens) || (options && options.maxTokens) || (format === 'voice' ? voiceMaxTokens : 500),
           temperature: 0.7,
-        });
-      } catch (callError) {
-        report({ error: callError, latencyMs: Date.now() - startedAt });
-        throw callError;
-      }
-      report({ completion, latencyMs: Date.now() - startedAt });
+        };
+        const startedAt = Date.now();
+        let completion;
+        try {
+          completion = await (chosen && chosen.fallback
+            ? chosen.client.chat.completions.create(request, { timeout: CHOSEN_MODEL_TIMEOUT_MS, maxRetries: 0 })
+            : (chosen ? chosen.client : this.openai).chat.completions.create(request));
+        } catch (callError) {
+          report({ error: callError, latencyMs: Date.now() - startedAt });
+          throw callError;
+        }
+        report({ completion, latencyMs: Date.now() - startedAt });
+        return completion.choices[0].message.content;
+      };
 
-      const aiResponse = completion.choices[0].message.content;
+      let aiResponse;
+      if (chosen && chosen.fallback) {
+        let reason = 'empty reply';
+        aiResponse = await ask().catch((error) => { reason = error.message; return null; });
+        if (!String(aiResponse || '').trim()) {
+          logToFile('⚠️ Chosen model did not answer, using the usual one', { model: chosen.model, reason });
+          chosen = null;
+          aiResponse = await ask();
+        }
+      } else {
+        aiResponse = await ask();
+      }
 
       // Update conversation history with new system prompt and messages
       const newHistory = [
