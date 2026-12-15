@@ -119,3 +119,35 @@ describe.each([['lesson_plan', /lesson plan itself/], ['presentation', /slide-by
     expect(OpenAI.getResponseWithFormat).not.toHaveBeenCalled();
   });
 });
+
+describe('wording of a plan written in the chat', () => {
+  let note;
+  beforeEach(() => {
+    jest.resetModules();
+    jest.doMock('../../bot/shared/config/supabase', () => createFakeDb(seed()));
+    ({ writeInChatNote: note } = require('../../bot/shared/services/document-generation.service'));
+  });
+
+  test.each([
+    ['Sinhala', '4 ශ්‍රේණියට භාග ගැන පාඩම් සැලසුමක් හදන්න', 'කළුලෑල්ල', 'கரும்பலகை'],
+    ['Tamil', '4ஆம் வகுப்புக்கு பின்னங்கள் பற்றி பாடத்திட்டம் உருவாக்கவும்', 'கரும்பலகை', 'කළුලෑල්ල'],
+  ])('%s request: textbook wording that overrides the chat style', (_, request, own, other) => {
+    for (const type of ['lesson_plan', 'presentation']) {
+      expect(note(type, request)).toMatch(/overrides every style rule above/);
+      expect(note(type, request)).toContain(own);
+      expect(note(type, request)).not.toContain(other);
+    }
+  });
+
+  test('other languages and no text: unchanged', () => {
+    for (const request of ['Make a lesson plan on fractions', 'لیسن پلان بنا دو', undefined]) {
+      expect(note('lesson_plan', request)).not.toMatch(/WORDING OF THIS DOCUMENT/);
+    }
+  });
+
+  test('the teacher\'s message reaches the wording rules', async () => {
+    load({ type: 'lesson_plan', gamma: false });
+    await ask('4ஆம் வகுப்புக்கு பின்னங்கள் பற்றி பாடத்திட்டம் உருவாக்கவும்');
+    expect(OpenAI.getResponseWithFormat.mock.calls[0][5]).toContain('கரும்பலகை');
+  });
+});

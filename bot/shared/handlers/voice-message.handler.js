@@ -1102,7 +1102,7 @@ async function handleVoiceMessage(message, from, user = null) {
         firstName, // firstName: for personalization
         [
           grounding.active ? grounding.context : null, // Kavi materials
-          writeInChat ? writeInChatNote(intent.type) : null,
+          writeInChat ? writeInChatNote(intent.type, transcription) : null,
         ].filter(Boolean).join('\n\n') || null,
         { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls), ...(writeInChat ? { maxTokens: IN_CHAT_MAX_TOKENS } : {}) } // Kavi: the institution's chat model, if chosen
       );

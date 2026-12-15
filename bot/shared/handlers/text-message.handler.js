@@ -2171,7 +2171,7 @@ async function handleTextMessage(message, from, messageBody, user = null) {
  */
 async function handleLessonPlanRequest(from, messageBody, user, sessionId, responseLanguage, typingController) {
   if (user && !canMakeDocuments()) {
-    return handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController, writeInChatNote('lesson_plan'));
+    return handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController, writeInChatNote('lesson_plan', messageBody));
   }
   try {
     // Multi-language message maps
@@ -2292,7 +2292,7 @@ async function handleLessonPlanRequest(from, messageBody, user, sessionId, respo
  */
 async function handlePresentationRequest(from, messageBody, user, sessionId, responseLanguage, typingController) {
   if (user && !canMakeDocuments()) {
-    return handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController, writeInChatNote('presentation'));
+    return handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController, writeInChatNote('presentation', messageBody));
   }
   try {
     // Multi-language message maps
