@@ -45,6 +45,7 @@ test('what a teacher or Rumi wrote is replaced by its length', () => {
   expect(cleanData({ unlisted: 'පාඩම් සැලසුමක් හදන්න' })).toEqual({ unlisted: '[text]' });
   expect(cleanData({ unlisted: 'x '.repeat(200) })).toEqual({ unlisted: '[400 characters]' });
   expect(cleanMessage('Processing: 4 ශ්‍රේණියට භාග ගැන')).not.toMatch(/\p{Script=Sinhala}/u);
+  expect(cleanMessage('⚠️ Baileys: closed ⏭️')).toBe('⚠️ Baileys: closed ⏭️');
   expect(cleanMessage('Processing: 4ஆம் வகுப்புக்கு பின்னங்கள்')).not.toMatch(/\p{Script=Tamil}/u);
 });
 

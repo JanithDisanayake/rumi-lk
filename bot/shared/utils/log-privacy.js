@@ -54,7 +54,7 @@ const DB_ROW = /(Failing row contains )\([\s\S]*\)|(Key \([^)]*\)=)\([^)]*\)/g;
 // Ids are matched first so that the digits inside them are left alone.
 const ID_OR_PHONE = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|corr-\d+-\w+|\+\d[\d\s().-]{7,}\d|(?<![A-Za-z0-9.])\d{9,15}(?![A-Za-z0-9])/gi;
 // Sinhala, Tamil, Urdu… Rumi's own log messages are in English, so this is what somebody wrote.
-const OTHER_SCRIPT = /(?:(?!\p{Script=Latin})[\p{L}\p{M}][‌‍]*)+(?:[\s\d.,:;!?'"()/-]+(?:(?!\p{Script=Latin})[\p{L}\p{M}][‌‍]*)+)*/gu;
+const OTHER_SCRIPT = /(?!\p{Script=Latin})\p{L}[\p{L}\p{M}‌‍]*(?:[\s\d.,:;!?'"()/-]+(?!\p{Script=Latin})\p{L}[\p{L}\p{M}‌‍]*)*/gu;
 
 function maskPhone(value) {
   const digits = String(value).replace(/\D/g, '');
