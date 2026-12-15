@@ -149,6 +149,31 @@ function _resetLidCacheForTests() {
   lidToPnCache.clear();
 }
 
+const WRAPPERS = [
+  'ephemeralMessage', // every message in a chat with disappearing messages on
+  'viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage',
+];
+
+/** The message itself, out of any wrapper WhatsApp put around it. Same idea as Baileys' normalizeMessageContent. */
+function unwrapMessage(waMessage) {
+  let content = waMessage.message;
+  for (let depth = 0; content && depth < 5; depth += 1) {
+    const wrapper = WRAPPERS.find((k) => content[k]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  return content === waMessage.message ? waMessage : { ...waMessage, message: content };
+}
+
+/** One line for a private message we drop, so a silent bot can be explained. Types only: never the text or the sender. */
+function logSkipped(waMessage) {
+  if (waMessage.key?.fromMe || isGroupOrStatusJid(waMessage.key?.remoteJid)) return;
+  const types = Object.keys(waMessage.message || {}).filter((k) => waMessage.message[k] && k !== 'messageContextInfo');
+  if (types.length && types.every((k) => k === 'protocolMessage' || k === 'senderKeyDistributionMessage')) return;
+  logToFile('⏭️ Baileys inbound: message skipped', { types, undecrypted: !waMessage.message });
+}
+
 /**
  * Whether this message is one we'd actually dispatch — the SAME skip
  * conditions mapToMetaShape applies, but computed synchronously and with no
@@ -492,8 +517,9 @@ async function attach(dispatch) {
 
 function listenForMessages(sock, dispatch, downloadMediaMessage) {
   sock.ev.on('messages.upsert', async ({ messages }) => {
-    for (const waMessage of messages) {
+    for (const received of messages) {
       try {
+        const waMessage = unwrapMessage(received);
         // Harvest the @lid->phone mapping FIRST, from every delivery — the
         // ones carrying senderPn are often exactly the undecryptable stubs
         // skipped just below (see rememberLidMapping).
@@ -506,7 +532,10 @@ function listenForMessages(sock, dispatch, downloadMediaMessage) {
         // key.id is still processed. Both the check and the mark are
         // synchronous with no await between them, so genuine concurrent
         // redeliveries can't both slip through.
-        if (!hasDispatchableContent(waMessage)) continue;
+        if (!hasDispatchableContent(waMessage)) {
+          logSkipped(waMessage);
+          continue;
+        }
 
         if (isDuplicateDelivery(waMessage.key?.id)) {
           logToFile('⚠️ Baileys inbound: duplicate delivery skipped', { messageId: waMessage.key?.id });
@@ -540,6 +569,7 @@ module.exports = {
   resolveSenderPhoneNumberAsync,
   rememberLidMapping,
   hasDispatchableContent,
+  unwrapMessage,
   isDuplicateDelivery,
   toInteractiveSelection,
   advanceActiveTextFlow,
