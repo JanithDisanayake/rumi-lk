@@ -6,6 +6,7 @@ const FeatureRegistrationService = require('../services/feature-registration.ser
 const ContextService = require('../services/context.service'); // Phase 2: Conditional Feature Context
 const KbRetrieval = require('../services/kavi/kb-retrieval.service'); // Kavi: org-grounded answers
 const KaviStrings = require('../services/kavi/kavi-strings');
+const { canMakeDocuments, writeInChatNote, IN_CHAT_MAX_TOKENS } = require('../services/document-generation.service');
 const redisService = require('../services/cache/railway-redis.service');
 const redis = redisService.redis; // Get Redis instance
 const CoachingService = require('../services/coaching-orchestrator.service');
@@ -2169,6 +2170,9 @@ async function handleTextMessage(message, from, messageBody, user = null) {
  * @returns {Promise<void>}
  */
 async function handleLessonPlanRequest(from, messageBody, user, sessionId, responseLanguage, typingController) {
+  if (user && !canMakeDocuments()) {
+    return handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController, writeInChatNote('lesson_plan'));
+  }
   try {
     // Multi-language message maps
     const lessonPlanMessages = {
@@ -2287,6 +2291,9 @@ async function handleLessonPlanRequest(from, messageBody, user, sessionId, respo
  * @returns {Promise<void>}
  */
 async function handlePresentationRequest(from, messageBody, user, sessionId, responseLanguage, typingController) {
+  if (user && !canMakeDocuments()) {
+    return handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController, writeInChatNote('presentation'));
+  }
   try {
     // Multi-language message maps
     const presentationMessages = {
@@ -2402,9 +2409,10 @@ async function handlePresentationRequest(from, messageBody, user, sessionId, res
  * @param {string|null} sessionId - Session ID
  * @param {string} responseLanguage - User's preferred language ('en', 'ur', 'ar', 'es')
  * @param {Object} typingController - Typing indicator controller
+ * @param {string|null} [instruction] - Set when a document is written in the chat instead (writeInChatNote)
  * @returns {Promise<void>}
  */
-async function handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController) {
+async function handleGeneralConversation(from, messageBody, user, sessionId, responseLanguage, typingController, instruction = null) {
   // Get firstName from user if registered
   const firstName = user?.first_name || null;
 
@@ -2433,6 +2441,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
   if (grounding.active && !grounding.refuse) {
     featureContext = [featureContext, grounding.context].filter(Boolean).join('\n\n');
   }
+  if (instruction) featureContext = [featureContext, instruction].filter(Boolean).join('\n\n');
 
   // Get AI response with format-aware prompting (text format, detected language)
   const kaviCalls = []; // Kavi: the answer's AI call, reported with the audit (tokens → Roar AI charges)
@@ -2445,7 +2454,7 @@ async function handleGeneralConversation(from, messageBody, user, sessionId, res
       responseLanguage, // outputLanguage: use user's preferred language
       firstName, // firstName: for personalization
       featureContext, // Phase 2: Feature context for past work references (+ Kavi materials)
-      { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls) } // Kavi: the institution's chat model, if chosen
+      { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls), ...(instruction ? { maxTokens: IN_CHAT_MAX_TOKENS } : {}) } // Kavi: the institution's chat model, if chosen
     );
   if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', responseLanguage)}`;
   logToFile('AI response generated (format-aware)', { response: aiResponse, language: responseLanguage, firstName, kavi: grounding.active ? (grounding.refuse ? grounding.reason : 'grounded') : (grounding.noMatch ? 'general' : undefined) });

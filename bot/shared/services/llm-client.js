@@ -67,6 +67,21 @@ function createLLMClient() {
   return client;
 }
 
+// Calls this short are one-word labels, topics and one-liners.
+const SHORT_REPLY_TOKENS = 150;
+
+/**
+ * Roar's Qwen models think before they write, and the thinking counts towards
+ * max_tokens: with a 10-token limit the reply comes back empty. Short calls
+ * therefore run without thinking, unless the caller chose for itself.
+ */
+function thinkingWouldEatTheReply(params) {
+  return /^qwen3\.8-27b/.test(params.model)
+    && params.max_tokens > 0 && params.max_tokens <= SHORT_REPLY_TOKENS
+    && params.reasoning_effort === undefined
+    && params.chat_template_kwargs === undefined;
+}
+
 /**
  * Roar AI gateway (OpenAI-compatible). Every deployment runs on one in-country
  * model, so whatever model a call site names ('gpt-4o-mini', 'google/gemini-…')
@@ -88,6 +103,7 @@ function createRoarClient() {
     clean.model = endpoint.hasImageInput(clean.messages)
       ? endpoint.roarVisionModel(process.env)
       : endpoint.roarModel(process.env);
+    if (thinkingWouldEatTheReply(clean)) clean.reasoning_effort = 'none';
     return originalCreate(clean, options);
   };
   return client;

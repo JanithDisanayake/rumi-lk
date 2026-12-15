@@ -634,6 +634,7 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
    *   model chosen outside Rumi (Kavi portal, via llm-client.resolveChosenModel); default gpt-4.1-mini.
    *   onCompletion({ requested, chosen, messages, completion, latencyMs, error }) is told about the
    *   model call (Kavi usage reporting); it never affects the reply.
+   *   maxTokens: a longer reply than the usual limit.
    * @returns {Promise<string>} AI response
    */
   async getResponseWithFormat(userMessage, userId, format, language, firstName = null, featureContext = null, options = {}) {
@@ -686,7 +687,7 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
         completion = await (chosen ? chosen.client : this.openai).chat.completions.create({
           model: requested,
           messages: messages,
-          max_tokens: format === 'voice' ? voiceMaxTokens : 500,
+          max_tokens: (options && options.maxTokens) || (format === 'voice' ? voiceMaxTokens : 500),
           temperature: 0.7,
         });
       } catch (callError) {
@@ -766,7 +767,7 @@ IMPORTANT: Distinguish carefully:
 - "What's the best way to teach X?" → general (they want advice)
 - "What is photosynthesis?" → general (they want information, not a document)
 
-The message may be in English, Urdu, or Roman Urdu. Look for semantic meaning, not just keywords.
+The message may be in English, Sinhala, Tamil, Urdu, or any of these written in Latin letters. Look for semantic meaning, not just keywords.
 
 Examples:
 - "لیسن پلان بنا دو" (make a lesson plan) → lesson_plan
@@ -782,6 +783,17 @@ Examples:
 - "Create a quiz on operating systems for grade 12" → quiz
 - "quiz banao" (make a quiz) → quiz
 - "کوئز بنائیں" (make a quiz) → quiz
+- "4 ශ්‍රේණියට භාග ගැන පාඩම් සැලසුමක් හදන්න" (make a lesson plan on fractions for grade 4) → lesson_plan
+- "ප්‍රභාසංශ්ලේෂණය ගැන ඉදිරිපත් කිරීමක් හදන්න" (make a presentation on photosynthesis) → presentation
+- "භාග ගැන වීඩියෝවක් පෙන්වන්න" (show a video on fractions) → video
+- "විද්‍යාව ගැන ප්‍රශ්නාවලියක් හදන්න" (make a quiz on science) → quiz
+- "භාග උගන්වන්නේ කොහොමද?" (how do I teach fractions?) → general
+- "padam salasumak hadanna" (make a lesson plan) → lesson_plan
+- "4ஆம் வகுப்புக்கு பின்னங்கள் பற்றி பாடத்திட்டம் உருவாக்கவும்" (make a lesson plan on fractions for grade 4) → lesson_plan
+- "ஒளிச்சேர்க்கை பற்றி விளக்கக்காட்சி உருவாக்கவும்" (make a presentation on photosynthesis) → presentation
+- "பின்னங்கள் பற்றிய வீடியோ காட்டுங்கள்" (show a video on fractions) → video
+- "அறிவியல் பற்றி வினாடி வினா உருவாக்கவும்" (make a quiz on science) → quiz
+- "பின்னங்களை எப்படி கற்பிப்பது?" (how do I teach fractions?) → general
 - "یہ کیسے کام کرتا ہے؟" (how does this work?) → general
 - "How do I teach photosynthesis?" → general
 - "Figure out how to teach X" → general
@@ -798,20 +810,13 @@ Return ONLY one word: lesson_plan, presentation, video, quiz, or general`
         temperature: 0.1,
       });
 
-      const intent = completion.choices[0].message.content.trim().toLowerCase();
+      const reply = String(completion.choices?.[0]?.message?.content || '').trim().toLowerCase();
+      if (!reply) throw new Error('the model returned an empty reply');
 
-      // Validate the response
-      if (intent === 'lesson_plan' || intent === 'lesson plan') {
-        return { type: 'lesson_plan', message };
-      } else if (intent === 'presentation') {
-        return { type: 'presentation', message };
-      } else if (intent === 'video') {
-        return { type: 'video', message };
-      } else if (intent === 'quiz') {
-        return { type: 'quiz', message };
-      } else {
-        return { type: 'general', message };
-      }
+      // Tolerate quotes, a full stop or "lesson plan" around the one word.
+      const label = reply.replace(/[^a-z]+/g, ' ').trim().replace(/ /g, '_');
+      const known = ['lesson_plan', 'presentation', 'video', 'quiz'];
+      return { type: known.includes(label) ? label : 'general', message };
     } catch (error) {
       logToFile('Error detecting intent with LLM', { error: error.message });
       // Fallback to keyword-based detection
@@ -826,25 +831,35 @@ Return ONLY one word: lesson_plan, presentation, video, quiz, or general`
    * @private
    */
   _fallbackIntentDetection(message) {
-    const lowerMessage = message.toLowerCase();
+    // Sinhala is typed with and without the invisible joiner (U+200D), so
+    // compare without it.
+    const plain = (text) => text.toLowerCase().replace(/\u200d/g, '');
+    const lowerMessage = plain(message);
 
     const lessonPlanKeywords = [
       'lesson plan', 'teaching plan', 'lesson', 'سبق کا منصوبہ', 'سبق', 'منصوبہ',
-      'درس', 'تدریسی منصوبہ', 'پڑھانے کا طریقہ', 'لیسن پلان'
+      'درس', 'تدریسی منصوبہ', 'پڑھانے کا طریقہ', 'لیسن پلان',
+      'පාඩම් සැලසුම', 'පාඩම් සැලැස්ම',
+      'பாடத்திட்ட', 'பாடத் திட்ட', 'பாட திட்ட'
     ];
 
     const presentationKeywords = [
       'presentation', 'slides', 'powerpoint', 'ppt', 'پریزنٹیشن',
-      'سلائیڈز', 'پاور پوائنٹ', 'پاورپوائنٹ'
+      'سلائیڈز', 'پاور پوائنٹ', 'پاورپوائنٹ',
+      'ඉදිරිපත් කිරීමක්', 'ස්ලයිඩ්',
+      'விளக்கக்காட்சி', 'ஸ்லைடு'
     ];
 
     const videoKeywords = [
       'video', 'videos', 'watch', 'ویڈیو', 'ویڈیوز',
-      'dikhao', 'dekho', 'دکھاؤ', 'دیکھو'
+      'dikhao', 'dekho', 'دکھاؤ', 'دیکھو',
+      'වීඩියෝ', 'வீடியோ', 'காணொளி', 'காணொலி'
     ];
 
     const quizKeywords = [
-      'quiz', 'کوئز'
+      'quiz', 'کوئز',
+      'ප්‍රශ්නාවලි', 'ක්විස්',
+      'வினாடி வினா', 'வினாடிவினா', 'குவிஸ்'
     ];
 
     // Checked before lessonPlanKeywords: "quiz" is a more specific request
@@ -852,25 +867,25 @@ Return ONLY one word: lesson_plan, presentation, video, quiz, or general`
     // (the real gate in text-message.handler.js) already applies its own
     // "lesson plan" negative-dominance check before this fallback ever runs.
     for (const keyword of quizKeywords) {
-      if (lowerMessage.includes(keyword.toLowerCase())) {
+      if (lowerMessage.includes(plain(keyword))) {
         return { type: 'quiz', message };
       }
     }
 
     for (const keyword of lessonPlanKeywords) {
-      if (lowerMessage.includes(keyword.toLowerCase())) {
+      if (lowerMessage.includes(plain(keyword))) {
         return { type: 'lesson_plan', message };
       }
     }
 
     for (const keyword of presentationKeywords) {
-      if (lowerMessage.includes(keyword.toLowerCase())) {
+      if (lowerMessage.includes(plain(keyword))) {
         return { type: 'presentation', message };
       }
     }
 
     for (const keyword of videoKeywords) {
-      if (lowerMessage.includes(keyword.toLowerCase())) {
+      if (lowerMessage.includes(plain(keyword))) {
         return { type: 'video', message };
       }
     }
@@ -890,18 +905,20 @@ Return ONLY one word: lesson_plan, presentation, video, quiz, or general`
         messages: [
           {
             role: 'system',
-            content: 'Extract the main topic from the user message. Return ONLY the topic, nothing else. If the message is in Urdu, return the topic in English for API use.'
+            content: 'Extract the topic to be taught from the user message, not the grade or class and not the kind of document asked for. Return ONLY the topic, nothing else. If the message is not in English, return the topic in English for API use.'
           },
           {
             role: 'user',
             content: message
           }
         ],
-        max_tokens: 50,
+        max_tokens: 500, // room to think: without it Tamil topics are mistranslated
         temperature: 0.3,
       });
 
-      return completion.choices[0].message.content.trim();
+      const topic = String(completion.choices?.[0]?.message?.content || '').trim();
+      if (!topic) throw new Error('the model returned an empty reply');
+      return topic;
     } catch (error) {
       logToFile('Error extracting topic', { error: error.message });
       return 'General Education Topic';

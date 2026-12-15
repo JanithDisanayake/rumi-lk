@@ -71,4 +71,22 @@ describe('llm-client with LLM_PROVIDER=roar', () => {
     expect(OpenAI.calls[0]).not.toHaveProperty('provider');
     expect(OpenAI.calls[1].model).toBe('qwen3.8-27b');
   });
+
+  test('short calls run without thinking, so the limit is not spent before the reply; others are untouched', async () => {
+    const openaiPath = require.resolve('openai', { paths: [path.resolve(__dirname, '../../../bot')] });
+    const calls = [];
+    jest.doMock(openaiPath, () => function OpenAI() {
+      this.chat = { completions: { create: async (params) => { calls.push(params); return { choices: [] }; } } };
+    });
+    const { create } = require(llmClientPath).createLLMClient().chat.completions;
+    const messages = [{ role: 'user', content: 'hi' }];
+    await create({ messages, max_tokens: 10 });
+    await create({ messages, max_tokens: 500 });
+    await create({ messages });
+    await create({ messages, max_tokens: 120, chat_template_kwargs: { enable_thinking: false } });
+    await create({ messages, max_tokens: 10, reasoning_effort: 'low' });
+    process.env.LLM_MODEL = 'gpt-oss-120b';
+    await create({ messages, max_tokens: 10 });
+    expect(calls.map((c) => c.reasoning_effort)).toEqual(['none', undefined, undefined, undefined, 'low', undefined]);
+  });
 });

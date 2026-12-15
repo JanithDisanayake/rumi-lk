@@ -4,6 +4,7 @@ const WhatsAppService = require('../services/whatsapp.service');
 const OpenAIService = require('../services/openai.service');
 const KbRetrieval = require('../services/kavi/kb-retrieval.service'); // Kavi: org-grounded answers
 const KaviStrings = require('../services/kavi/kavi-strings');
+const { canMakeDocuments, writeInChatNote, IN_CHAT_MAX_TOKENS } = require('../services/document-generation.service');
 const AudioService = require('../services/audio.service');
 const ContentService = require('../services/content.service');
 const FeatureRegistrationService = require('../services/feature-registration.service');
@@ -1059,6 +1060,9 @@ async function handleVoiceMessage(message, from, user = null) {
     logToFile('Step 5: Detecting intent from transcription...');
     const intent = await OpenAIService.detectIntent(transcription);
     logToFile('Intent detected', { intent: intent.type });
+    const wantsDocument = intent.type === 'lesson_plan' || intent.type === 'presentation';
+    const makeDocument = wantsDocument && canMakeDocuments();
+    const writeInChat = wantsDocument && !makeDocument; // a plan to read, so written rather than spoken
 
     // Update session type for voice messages
     if (sessionId && intent.type !== 'general') {
@@ -1093,11 +1097,14 @@ async function handleVoiceMessage(message, from, user = null) {
       : await OpenAIService.getResponseWithFormat(
         transcription,
         user.id, // Use UUID, not phone number - for DB conversation history
-        'voice', // outputFormat: voice response
+        writeInChat ? 'text' : 'voice', // outputFormat: voice response
         detectedLanguage, // outputLanguage: mirror user's language
         firstName, // firstName: for personalization
-        grounding.active ? grounding.context : null, // Kavi materials
-        { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls) } // Kavi: the institution's chat model, if chosen
+        [
+          grounding.active ? grounding.context : null, // Kavi materials
+          writeInChat ? writeInChatNote(intent.type) : null,
+        ].filter(Boolean).join('\n\n') || null,
+        { chat: KbRetrieval.chatFor(grounding), onCompletion: KbRetrieval.collect(kaviCalls), ...(writeInChat ? { maxTokens: IN_CHAT_MAX_TOKENS } : {}) } // Kavi: the institution's chat model, if chosen
       );
     if (grounding.noMatch && aiResponse) aiResponse = `${aiResponse}\n\n${KaviStrings.t('generalNote', detectedLanguage)}`;
     KbRetrieval.record(kaviPhone, grounding, transcription, aiResponse, { calls: kaviCalls, channel: 'voice' });
@@ -1120,11 +1127,13 @@ async function handleVoiceMessage(message, from, user = null) {
     logToFile('Step 7: Generating speech for language:', { language: detectedLanguage });
     let speechBuffer = null;
     try {
-      speechBuffer = await AudioService.generateSpeechForLanguage(aiResponse, detectedLanguage);
-      logToFile('Speech generated', {
-        bufferSize: speechBuffer.length,
-        ttsService: detectedLanguage === 'en' ? 'ElevenLabs' : 'Uplift'
-      });
+      if (!writeInChat) {
+        speechBuffer = await AudioService.generateSpeechForLanguage(aiResponse, detectedLanguage);
+        logToFile('Speech generated', {
+          bufferSize: speechBuffer.length,
+          ttsService: detectedLanguage === 'en' ? 'ElevenLabs' : 'Uplift'
+        });
+      }
     } catch (ttsError) {
       logToFile('⚠️ Text-to-speech unavailable — replying in text instead', {
         error: ttsError.message, language: detectedLanguage,
@@ -1146,7 +1155,7 @@ async function handleVoiceMessage(message, from, user = null) {
     logToFile('✅ Voice acknowledgment sent successfully!', { spoken: Boolean(speechBuffer) });
 
     // Step 8.5: Send loading sticker if intent is presentation or lesson plan
-    if (intent.type === 'lesson_plan' || intent.type === 'presentation') {
+    if (makeDocument) {
       logToFile('Step 8.5: Sending loading sticker...');
       try {
         if (LOADING_STICKER_MEDIA_ID) {
@@ -1196,9 +1205,9 @@ async function handleVoiceMessage(message, from, user = null) {
     }
 
     // Step 9: If lesson plan or presentation request, generate materials
-    if (intent.type === 'lesson_plan') {
+    if (makeDocument && intent.type === 'lesson_plan') {
       await handleVoiceLessonPlanRequest(from, transcription, user, sessionId, detectedLanguage);
-    } else if (intent.type === 'presentation') {
+    } else if (makeDocument) {
       await handleVoicePresentationRequest(from, transcription, user, sessionId, detectedLanguage);
     }
 
