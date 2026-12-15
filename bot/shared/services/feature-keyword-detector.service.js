@@ -7,6 +7,9 @@
  * 1. Scans user messages for feature keywords
  * 2. If keywords detected AND user hasn't seen the video → offer video via buttons
  * 3. Requires explicit consent (user must click button)
+ *
+ * It never stands in the way of a request: no offer when this deployment has no
+ * video for the feature, or when the message already says what the plan is about.
  */
 
 const { logToFile } = require('../utils/logger');
@@ -79,6 +82,21 @@ const KEYWORD_CONSENT_MESSAGES = {
     es: "¡Puedo crear planes de lección detallados para cualquier tema! ¿Quieres ver cómo? 🎥"
   }
 };
+
+/**
+ * Words that ask for a lesson plan without saying what it is about. Whatever is
+ * left once these are gone is the topic, grade or subject.
+ */
+const PLAN_REQUEST_FILLER = new Set(`
+  a an the one some any another new good nice full detailed complete simple quick short
+  i me my we us our you your it this that is are am be do does did will would could can should may
+  want need like love get have give show tell help let lets make making made create creating
+  generate generating build write writing prepare preparing plan plans planning lesson lessons
+  teach teaching class classes teacher teachers student students
+  what how when where which who why to for of in on with from about and or so if at by
+  please pls plz thanks thank hi hello hey dear sir madam miss rumi ok okay yes now today tomorrow
+  work works use using know learn see feature bot something anything topic
+`.trim().split(/\s+/));
 
 /**
  * Language fallback map for regional languages
@@ -156,6 +174,17 @@ class FeatureKeywordDetectorService {
   }
 
   /**
+   * Whether a lesson plan message already says what to plan ("…about plants for
+   * grade 4"), as opposed to only asking about lesson plans ("make a lesson plan").
+   * @param {string} message - User message
+   * @returns {boolean}
+   */
+  static namesWhatToPlan(message) {
+    const words = message.toLowerCase().replace(/['\u2019]/g, '').match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+    return words.some((word) => !PLAN_REQUEST_FILLER.has(word));
+  }
+
+  /**
    * Detect feature keywords and offer intro video if appropriate
    * Returns true if detection was handled (video offered or already seen), false otherwise
    *
@@ -181,6 +210,19 @@ class FeatureKeywordDetectorService {
         score: detected.score,
         userId
       });
+
+      // FEATURE_VIDEO_URLS is null without R2_PUBLIC_URL: offering a video that
+      // does not exist would only hold up the answer.
+      if (!FEATURE_VIDEO_URLS[detected.feature]) {
+        logToFile('📹 No intro video on this deployment, skipping offer', { feature: detected.feature });
+        return false;
+      }
+
+      // A request that can be answered is answered, not met with a question.
+      if (detected.feature === 'lesson_plan' && this.namesWhatToPlan(message)) {
+        logToFile('📝 Message is already a lesson plan request, skipping offer', { userId });
+        return false;
+      }
 
       // Check if user has already seen this feature's video
       const hasSeenVideo = await FeatureIntroService.hasSeenIntroVideo(userId, detected.feature);
