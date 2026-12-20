@@ -70,13 +70,16 @@ function createLLMClient() {
 // Calls this short are one-word labels, topics and one-liners.
 const SHORT_REPLY_TOKENS = 150;
 
+// Roar's models that think before they write and can be told not to.
+const THINKING_MODEL = /^qwen3\.8-27b/;
+
 /**
  * Roar's Qwen models think before they write, and the thinking counts towards
  * max_tokens: with a 10-token limit the reply comes back empty. Short calls
  * therefore run without thinking, unless the caller chose for itself.
  */
 function thinkingWouldEatTheReply(params) {
-  return /^qwen3\.8-27b/.test(params.model)
+  return THINKING_MODEL.test(params.model)
     && params.max_tokens > 0 && params.max_tokens <= SHORT_REPLY_TOKENS
     && params.reasoning_effort === undefined
     && params.chat_template_kwargs === undefined;
@@ -269,6 +272,15 @@ function effectiveModel(requested) {
 }
 
 /**
+ * Request settings that make a thinking model write straight away, for a second
+ * try after a blank reply; null when the model has no such switch.
+ * @param {string} model the model that really runs (effectiveModel, or a chosen one)
+ */
+function withoutThinking(model) {
+  return PROVIDER === 'roar' && THINKING_MODEL.test(model) ? { reasoning_effort: 'none' } : null;
+}
+
+/**
  * Get current provider info (for diagnostics/health checks).
  */
 function getProviderInfo() {
@@ -287,4 +299,5 @@ module.exports = {
   getProviderInfo,
   resolveChosenModel,
   effectiveModel,
+  withoutThinking,
 };

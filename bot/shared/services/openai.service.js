@@ -3,7 +3,8 @@ const { logToFile } = require('../utils/logger');
 const { buildLanguagePrompt, hasEnhancedPrompt } = require('../config/language-prompts');
 const { getTtsProvider } = require('../config/tts-voices');
 const { getConversationHistory: getDbConversationHistory } = require('../database/bot-helpers');
-const { getClient } = require('./llm-client');
+const { getClient, effectiveModel, withoutThinking } = require('./llm-client');
+const { TEXT_REPLY_MAX_TOKENS, isBlank, replyText } = require('../utils/full-reply');
 
 /** How long a chosen model with a fallback may take before Rumi's own model answers. */
 const CHOSEN_MODEL_TIMEOUT_MS = 60000;
@@ -637,7 +638,7 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
    *   model chosen outside Rumi (Kavi portal, via llm-client.resolveChosenModel); default gpt-4.1-mini.
    *   onCompletion({ requested, chosen, messages, completion, latencyMs, error }) is told about the
    *   model call (Kavi usage reporting); it never affects the reply.
-   *   maxTokens: a longer reply than the usual limit.
+   *   maxTokens: another limit than the usual one (it includes the model's thinking).
    * @returns {Promise<string>} AI response
    */
   async getResponseWithFormat(userMessage, userId, format, language, firstName = null, featureContext = null, options = {}) {
@@ -685,13 +686,14 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
         if (typeof (options && options.onCompletion) !== 'function') return;
         try { options.onCompletion({ requested, chosen: Boolean(chosen), messages, ...extra }); } catch (_) { /* reporting never breaks a reply */ }
       };
-      const ask = async () => {
+      const ask = async (extra = {}) => {
         requested = chosen ? chosen.model : 'gpt-4.1-mini';
         const request = {
           model: requested,
           messages: messages,
-          max_tokens: (chosen && chosen.maxTokens) || (options && options.maxTokens) || (format === 'voice' ? voiceMaxTokens : 500),
+          max_tokens: (chosen && chosen.maxTokens) || (options && options.maxTokens) || (format === 'voice' ? voiceMaxTokens : TEXT_REPLY_MAX_TOKENS),
           temperature: 0.7,
+          ...extra,
         };
         const startedAt = Date.now();
         let completion;
@@ -704,7 +706,13 @@ Keep your responses relatively short as they will be sent via WhatsApp messages.
           throw callError;
         }
         report({ completion, latencyMs: Date.now() - startedAt });
-        return completion.choices[0].message.content;
+        if (isBlank(completion) && !(chosen && chosen.fallback)) {
+          // The thinking used up the whole limit: ask once more without it.
+          const direct = withoutThinking(chosen ? requested : effectiveModel(requested));
+          if (direct && !extra.reasoning_effort) return ask(direct);
+          throw new Error('the model wrote nothing');
+        }
+        return replyText(completion);
       };
 
       let aiResponse;

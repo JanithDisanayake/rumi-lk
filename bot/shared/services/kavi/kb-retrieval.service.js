@@ -211,6 +211,7 @@ function buildContext(institution, chunks, strict) {
   return [
     `APPROVED MATERIALS from ${institution || "the teacher's organization"} (published, authorized for this teacher):`,
     rule,
+    'Keep the answer under 250 words unless the teacher asks for more, and always finish it.',
     'When you use an excerpt, end your reply with a line "Source: <citation>" using the citation shown in brackets, e.g. "Source: Grade 5 Science · v2 · p. 14".',
     '',
     excerpts,

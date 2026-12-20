@@ -140,7 +140,8 @@ router.post('/ask', async (req, res) => {
         searchQuery: grounding.searchQuery || null });
     }
 
-    const { getClient, getDefaultModel } = require('../services/llm-client');
+    const { getClient, getDefaultModel, effectiveModel, withoutThinking } = require('../services/llm-client');
+    const { TEXT_REPLY_MAX_TOKENS, isBlank, replyText } = require('../utils/full-reply');
     const chosen = KbRetrieval.chatFor(grounding);
     const languageName = LANGUAGE_NAMES[language] || "the teacher's language";
     const system = grounding.noMatch
@@ -150,12 +151,22 @@ router.post('/ask', async (req, res) => {
     const messages = [{ role: 'system', content: system }, ...turns, { role: 'user', content: String(question) }];
     const calls = [];
     const onCompletion = KbRetrieval.collect(calls);
-    const startedAt = Date.now();
-    const completion = await (chosen ? chosen.client : getClient()).chat.completions.create({
-      model: requested, messages, max_tokens: 800, temperature: 0.2,
-    });
-    onCompletion({ requested, chosen: Boolean(chosen), messages, completion, latencyMs: Date.now() - startedAt });
-    let answer = String(completion.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const write = async (extra) => {
+      const startedAt = Date.now();
+      const completion = await (chosen ? chosen.client : getClient()).chat.completions.create({
+        model: requested, messages, max_tokens: TEXT_REPLY_MAX_TOKENS, temperature: 0.2, ...extra,
+      });
+      onCompletion({ requested, chosen: Boolean(chosen), messages, completion, latencyMs: Date.now() - startedAt });
+      return completion;
+    };
+    let completion = await write();
+    if (isBlank(completion)) {
+      // The thinking used up the whole limit: ask once more without it.
+      const direct = withoutThinking(chosen ? requested : effectiveModel(requested));
+      if (direct) completion = await write(direct);
+      if (isBlank(completion)) throw new Error('the model wrote nothing');
+    }
+    let answer = replyText(completion).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
     if (grounding.noMatch) answer = `${answer}\n\n${KaviStrings.t('generalNote', language)}`;
     KbRetrieval.record(phone, grounding, question, answer, { calls, channel: 'portal' });
     return res.json({
